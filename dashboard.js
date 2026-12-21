@@ -47,6 +47,8 @@ function getToken() {
 
 function clearClientSession() {
     Object.values(SESSION_KEYS).forEach(k => sessionStorage.removeItem(k));
+    sessionStorage.removeItem('hb_nav_stack');
+    sessionStorage.removeItem('hb_nav_index');
     localStorage.removeItem('currentUser');
     localStorage.removeItem('authToken');
     localStorage.removeItem('helloBuddyUsers');
@@ -268,12 +270,106 @@ document.addEventListener('visibilitychange', async () => {
     }
 });
 
+// In-App Back & Forward Navigation Stack (safe navigation without dropping session)
+const NAV_STACK_KEY = 'hb_nav_stack';
+const NAV_INDEX_KEY = 'hb_nav_index';
+
+function getCurrentPageFile() {
+    return isAdminPage ? 'admin.html' : isUserPage ? 'user.html' : 'index.html';
+}
+
+function getNavStack() {
+    try {
+        const raw = JSON.parse(sessionStorage.getItem(NAV_STACK_KEY) || '[]');
+        if (Array.isArray(raw) && raw.length > 0) return raw;
+    } catch { }
+    return [getCurrentPageFile()];
+}
+
+function getNavIndex(stack) {
+    const parsed = parseInt(sessionStorage.getItem(NAV_INDEX_KEY) || '0', 10);
+    if (Number.isNaN(parsed) || parsed < 0) return 0;
+    return Math.min(parsed, stack.length - 1);
+}
+
+function saveNavState(stack, index) {
+    sessionStorage.setItem(NAV_STACK_KEY, JSON.stringify(stack));
+    sessionStorage.setItem(NAV_INDEX_KEY, String(index));
+}
+
+function navigateToInAppPage(targetPage) {
+    const stack = getNavStack();
+    const idx = getNavIndex(stack);
+    if (stack[idx] !== targetPage) {
+        const nextStack = stack.slice(0, idx + 1);
+        nextStack.push(targetPage);
+        saveNavState(nextStack, nextStack.length - 1);
+    }
+    sessionStorage.setItem(SESSION_KEYS.internalNav, String(Date.now()));
+    window.location.href = targetPage;
+}
+
+function initInAppHistoryNav() {
+    const backBtn = document.getElementById('navBackBtn');
+    const forwardBtn = document.getElementById('navForwardBtn');
+    const current = getCurrentPageFile();
+    let stack = getNavStack();
+    let idx = getNavIndex(stack);
+
+    // Ensure current page matches current stack slot
+    if (stack[idx] !== current) {
+        stack = stack.slice(0, idx + 1);
+        stack.push(current);
+        idx = stack.length - 1;
+        saveNavState(stack, idx);
+    }
+
+    const canGoBack = idx > 0;
+    const canGoForward = idx < stack.length - 1;
+
+    if (backBtn) {
+        backBtn.disabled = false;
+        backBtn.title = canGoBack
+            ? `Back to ${stack[idx - 1] === 'admin.html' ? 'Admin Console' : 'Member Portal'}`
+            : 'Back to Login (Sign Out)';
+        backBtn.addEventListener('click', () => {
+            const s = getNavStack();
+            const i = getNavIndex(s);
+            if (i > 0) {
+                saveNavState(s, i - 1);
+                sessionStorage.setItem(SESSION_KEYS.internalNav, String(Date.now()));
+                window.location.href = s[i - 1];
+            } else {
+                openModal('logoutModal');
+            }
+        });
+    }
+
+    if (forwardBtn) {
+        forwardBtn.disabled = !canGoForward;
+        forwardBtn.title = canGoForward
+            ? `Forward to ${stack[idx + 1] === 'admin.html' ? 'Admin Console' : 'Member Portal'}`
+            : 'No forward page available';
+        forwardBtn.addEventListener('click', () => {
+            const s = getNavStack();
+            const i = getNavIndex(s);
+            if (i < s.length - 1) {
+                saveNavState(s, i + 1);
+                sessionStorage.setItem(SESSION_KEYS.internalNav, String(Date.now()));
+                window.location.href = s[i + 1];
+            }
+        });
+    }
+}
+
 // Mark intentional internal link clicks (User View <-> Admin Panel)
-document.getElementById('navUserSwitch')?.addEventListener('click', () => {
-    sessionStorage.setItem(SESSION_KEYS.internalNav, String(Date.now()));
+document.getElementById('navUserSwitch')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    navigateToInAppPage('user.html');
 });
-document.getElementById('navAdminSwitch')?.addEventListener('click', () => {
-    sessionStorage.setItem(SESSION_KEYS.internalNav, String(Date.now()));
+document.getElementById('navAdminSwitch')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    navigateToInAppPage('admin.html');
 });
 
 // ==========================================
@@ -419,6 +515,7 @@ async function bootstrapDashboard() {
         // Reveal page only AFTER server verified auth & role
         document.body.classList.remove('auth-checking');
         populateHeaderAndIdentity(currentUser);
+        initInAppHistoryNav();
         initIdleTracking();
 
         const params = new URLSearchParams(window.location.search);

@@ -1,5 +1,6 @@
-// Shared secure in-memory store for Vercel serverless deployment (fallback when MSSQL is unavailable).
-// Uses Node.js built-in crypto with PBKDF2 SHA-256 (100,000 iterations) — no plaintext passwords.
+// Shared secure store for Vercel serverless deployment (fallback when MSSQL is unavailable).
+// Uses Node.js built-in crypto with PBKDF2 SHA-256 (100,000 iterations) AND HMAC-SHA256 signed
+// session tokens so api/auth.js and api/admin.js verify sessions consistently across containers.
 const crypto = require('crypto');
 
 const ITERATIONS = 100000;
@@ -9,6 +10,10 @@ const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_MS = 15 * 60 * 1000;
 const SESSION_MS = 30 * 60 * 1000;
 const EXTENDED_SESSION_MS = 120 * 60 * 1000;
+
+// Deterministic secret when SESSION_SECRET env var isn't set (set SESSION_SECRET in Vercel env for production)
+const SIGNING_SECRET = process.env.SESSION_SECRET ||
+    crypto.createHash('sha256').update(`hello-buddy-fallback:${process.env.VERCEL_PROJECT_ID || 'local-dev'}`).digest();
 
 function hashPassword(password) {
     const salt = crypto.randomBytes(SALT_LEN);
@@ -28,8 +33,42 @@ function verifyPassword(password, storedHashBase64, storedSaltBase64) {
     return crypto.timingSafeEqual(actual, expected);
 }
 
-function generateToken() {
-    return crypto.randomBytes(32).toString('base64url');
+function generateToken(user, sessionId, expiresAtIso) {
+    if (!user) return crypto.randomBytes(32).toString('base64url');
+    const payload = {
+        sid: sessionId,
+        uid: user.id,
+        un: user.username,
+        fn: user.fullName || null,
+        em: user.email || null,
+        rl: normalizeRole(user.role),
+        tfa: Boolean(user.twoFactorEnabled),
+        la: user.loginAlertsEnabled !== false,
+        ca: user.createdAt || new Date().toISOString(),
+        exp: new Date(expiresAtIso).getTime(),
+        jti: crypto.randomBytes(8).toString('hex')
+    };
+    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    const sig = crypto.createHmac('sha256', SIGNING_SECRET).update(body).digest('base64url');
+    return `${body}.${sig}`;
+}
+
+function verifySignedToken(rawToken) {
+    if (!rawToken || !rawToken.includes('.')) return null;
+    const parts = rawToken.split('.');
+    if (parts.length !== 2) return null;
+    const [body, sig] = parts;
+    const expected = crypto.createHmac('sha256', SIGNING_SECRET).update(body).digest('base64url');
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    try {
+        const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+        if (!payload.exp || payload.exp <= Date.now()) return null;
+        return payload;
+    } catch {
+        return null;
+    }
 }
 
 function hashToken(rawToken) {
@@ -61,6 +100,7 @@ function getStore() {
             nextUserId: 3,
             nextSessionId: 1,
             nextAuditId: 2,
+            revokedHashes: new Set(),
             users: [
                 {
                     id: 1,
@@ -104,12 +144,15 @@ function getStore() {
                     userId: null,
                     username: 'system',
                     action: 'INIT',
-                    details: 'Cloud session store initialized (PBKDF2 SHA-256). Note: connect MSSQL or external DB for persistence across cold starts.',
+                    details: 'Cloud session store initialized (PBKDF2 SHA-256 + HMAC signed tokens).',
                     ipAddress: 'vercel',
                     createdAt: now
                 }
             ]
         };
+    }
+    if (!global.__HB_STORE.revokedHashes) {
+        global.__HB_STORE.revokedHashes = new Set();
     }
     return global.__HB_STORE;
 }
@@ -159,17 +202,55 @@ function authenticate(req, touch = false) {
     if (!raw) return null;
     const store = getStore();
     const tokenHash = hashToken(raw);
+    if (store.revokedHashes.has(tokenHash)) return null;
+
     const now = Date.now();
-    const session = store.sessions.find(
-        s => s.tokenHash === tokenHash && !s.isRevoked && new Date(s.expiresAt).getTime() > now
-    );
-    if (!session) return null;
-    const user = store.users.find(u => u.id === session.userId && u.isActive);
-    if (!user) return null;
-    if (touch) {
-        session.lastActivityAt = new Date().toISOString();
+    // 1. Check in-container session record first
+    const session = store.sessions.find(s => s.tokenHash === tokenHash);
+    if (session) {
+        if (session.isRevoked || new Date(session.expiresAt).getTime() <= now) return null;
+        const user = store.users.find(u => u.id === session.userId && u.isActive);
+        if (!user) return null;
+        if (touch) session.lastActivityAt = new Date().toISOString();
+        return { session, user };
     }
-    return { session, user };
+
+    // 2. Fallback: verify HMAC-signed token (works across separate Vercel Lambda containers)
+    const payload = verifySignedToken(raw);
+    if (!payload) return null;
+
+    const existingUser = store.users.find(u => u.id === payload.uid);
+    if (existingUser && !existingUser.isActive) return null;
+
+    const user = existingUser || {
+        id: payload.uid,
+        username: payload.un,
+        fullName: payload.fn,
+        email: payload.em,
+        role: normalizeRole(payload.rl),
+        isActive: true,
+        failedLoginAttempts: 0,
+        lockoutUntil: null,
+        lastLoginAt: new Date().toISOString(),
+        twoFactorEnabled: Boolean(payload.tfa),
+        loginAlertsEnabled: payload.la !== false,
+        createdAt: payload.ca || new Date().toISOString(),
+        updatedAt: null
+    };
+
+    const syntheticSession = {
+        id: payload.sid || 0,
+        userId: user.id,
+        tokenHash,
+        createdAt: new Date().toISOString(),
+        lastActivityAt: new Date().toISOString(),
+        expiresAt: new Date(payload.exp).toISOString(),
+        ipAddress: getClientIp(req),
+        userAgent: cleanOptional(req.headers['user-agent'], 255),
+        isRevoked: false
+    };
+
+    return { session: syntheticSession, user };
 }
 
 function toSafeUser(u) {

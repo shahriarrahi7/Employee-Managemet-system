@@ -125,9 +125,10 @@ module.exports = async (req, res) => {
         user.lockoutUntil = null;
         user.lastLoginAt = nowIso;
 
-        const rawToken = generateToken();
+        const sessionId = store.nextSessionId++;
+        const rawToken = generateToken(user, sessionId, expiresAt);
         store.sessions.push({
-            id: store.nextSessionId++,
+            id: sessionId,
             userId: user.id,
             tokenHash: hashToken(rawToken),
             createdAt: nowIso,
@@ -158,6 +159,7 @@ module.exports = async (req, res) => {
         if (!raw) return res.status(200).json({ message: 'Logged out.' });
 
         const tokenHash = hashToken(raw);
+        store.revokedHashes.add(tokenHash);
         const session = store.sessions.find(s => s.tokenHash === tokenHash && !s.isRevoked);
         if (session) {
             session.isRevoked = true;

@@ -28,6 +28,9 @@ const REMEMBER_USER_KEY = 'hb_remembered_user';
 const cardInner = document.getElementById('cardInner');
 const showRegisterLink = document.getElementById('showRegister');
 const showLoginLink = document.getElementById('showLogin');
+const portalBackBtn = document.getElementById('portalBackBtn');
+const portalForwardBtn = document.getElementById('portalForwardBtn');
+const portalNavStep = document.getElementById('portalNavStep');
 
 const loginForm = document.getElementById('loginForm');
 const usernameInput = document.getElementById('username');
@@ -80,6 +83,8 @@ async function clearExistingSession(reason = 'back_forward') {
 
     // Wipe all session & legacy auth keys immediately
     Object.values(SESSION_KEYS).forEach(k => sessionStorage.removeItem(k));
+    sessionStorage.removeItem('hb_nav_stack');
+    sessionStorage.removeItem('hb_nav_index');
     localStorage.removeItem('currentUser');
     localStorage.removeItem('authToken');
     localStorage.removeItem('helloBuddyUsers');
@@ -172,7 +177,7 @@ async function checkBackendHealth() {
         if (res.ok && data) {
             apiStatusPill.className = 'api-status-pill status-connected';
             if (data.mode === 'mssql') {
-                apiStatusText.textContent = `SQL Server Connected (${data.database || 'UserAuthDB'}) • ${data.registeredUsersCount ?? 0} users`;
+                apiStatusText.textContent = `SQL Server Connected (${data.database || 'HelloBuddyDB'}) • ${data.registeredUsersCount ?? 0} users`;
             } else {
                 apiStatusText.textContent = `Cloud API Active • ${data.registeredUsersCount ?? 0} users`;
             }
@@ -191,10 +196,25 @@ async function checkBackendHealth() {
 // ==========================================
 // 4. 3D FLIP ANIMATION CONTROLS
 // ==========================================
+function updatePortalNavUI(isRegister) {
+    if (portalBackBtn) {
+        portalBackBtn.disabled = !isRegister;
+        portalBackBtn.title = isRegister ? 'Back to Login' : 'Already on Login';
+    }
+    if (portalForwardBtn) {
+        portalForwardBtn.disabled = isRegister;
+        portalForwardBtn.title = isRegister ? 'Already on Registration' : 'Forward to Registration';
+    }
+    if (portalNavStep) {
+        portalNavStep.textContent = isRegister ? 'Register' : 'Login';
+    }
+}
+
 function flipToRegister() {
     clearMessage('login');
     clearMessage('register');
     cardInner?.classList.add('is-flipped');
+    updatePortalNavUI(true);
     setTimeout(() => (newFullNameInput || newUsernameInput)?.focus(), 420);
 }
 
@@ -202,8 +222,23 @@ function flipToLogin() {
     clearMessage('login');
     clearMessage('register');
     cardInner?.classList.remove('is-flipped');
+    updatePortalNavUI(false);
     setTimeout(() => usernameInput?.focus(), 420);
 }
+
+portalBackBtn?.addEventListener('click', () => {
+    if (cardInner?.classList.contains('is-flipped')) {
+        flipToLogin();
+    }
+});
+
+portalForwardBtn?.addEventListener('click', () => {
+    if (!cardInner?.classList.contains('is-flipped')) {
+        flipToRegister();
+    }
+});
+
+updatePortalNavUI(false);
 
 showRegisterLink?.addEventListener('click', (e) => {
     e.preventDefault();
@@ -371,7 +406,7 @@ forgotForm?.addEventListener('submit', async (e) => {
         const res = await fetch(`${API_BASE_URL}/auth/forgot-password`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username: id })
+            body: JSON.stringify({ usernameOrEmail: id })
         });
         const data = await res.json().catch(() => null);
         if (res.ok) {
@@ -414,8 +449,8 @@ registerForm?.addEventListener('submit', async (event) => {
         return;
     }
 
-    if (!password || password.length < 6) {
-        showMessage('register', 'Password must be at least 6 characters long.', 'error');
+    if (!password || password.length < 6 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+        showMessage('register', 'Password must be at least 6 characters and include a letter and a number.', 'error');
         newPasswordInput.focus();
         return;
     }
@@ -457,14 +492,15 @@ registerForm?.addEventListener('submit', async (event) => {
             if (strengthLabel) { strengthLabel.textContent = 'Enter password'; strengthLabel.style.color = ''; }
             updateConfirmMatchHint();
 
-            showMessage('register', data?.message || `Account saved as ${selectedRole.toUpperCase()}!`, 'success');
+            const savedRole = data?.role || (selectedRole === 'admin' ? 'Super Admin' : 'Employee');
+            showMessage('register', data?.message || `Account created as ${savedRole}!`, 'success');
             checkBackendHealth();
 
             setTimeout(() => {
                 flipToLogin();
                 showMessage(
                     'login',
-                    `Account "${username}" saved to database as ${selectedRole === 'admin' ? 'Administrator' : 'Standard Member'}. Enter your password to log in.`,
+                    `Account "${username}" saved to HelloBuddyDB as ${savedRole}. Enter your password to log in.`,
                     'success'
                 );
             }, 900);
@@ -535,27 +571,35 @@ loginForm?.addEventListener('submit', async (event) => {
                 localStorage.removeItem(REMEMBER_USER_KEY);
             }
 
-            const role = (data.role || data.user?.role || 'user').toLowerCase() === 'admin' ? 'admin' : 'user';
+            const role = data.role || data.user?.role || 'Employee';
             const userPayload = data.user || {
                 username: data.username || username,
                 role,
                 lastLoginAt: new Date().toISOString()
             };
 
-            // Store active session strictly in sessionStorage (cleared on tab close & Back/Forward)
+            // Determine role-based dashboard returned by server
+            const landingPage = data.dashboard || (
+                role === 'Super Admin' ? 'admin.html' :
+                (role === 'HR Manager' || role === 'Department Manager') ? 'hr.html' :
+                'user.html'
+            );
             sessionStorage.setItem(SESSION_KEYS.token, data.token);
             sessionStorage.setItem(SESSION_KEYS.user, JSON.stringify(userPayload));
             if (data.expiresAt) {
                 sessionStorage.setItem(SESSION_KEYS.expiresAt, data.expiresAt);
             }
             sessionStorage.setItem(SESSION_KEYS.internalNav, String(Date.now()));
+            // Initialize clean in-app Back/Forward navigation stack
+            sessionStorage.setItem('hb_nav_stack', JSON.stringify([landingPage]));
+            sessionStorage.setItem('hb_nav_index', '0');
 
-            showMessage('login', `Login successful! Redirecting to ${role === 'admin' ? 'Admin Console' : 'Member Portal'}...`, 'success');
+            showMessage('login', `Welcome ${userPayload.fullName || username}! Opening ${role} workspace...`, 'success');
 
             setTimeout(() => {
                 // Use replace() so login page isn't kept behind the dashboard in history
-                window.location.replace(role === 'admin' ? 'admin.html' : 'user.html');
-            }, 500);
+                window.location.replace(landingPage);
+            }, 450);
         } else {
             const errorMsg = (data && (data.message || data.detail || data.title))
                 || 'Invalid username or password.';

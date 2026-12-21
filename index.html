@@ -31,7 +31,7 @@
         <!-- Prominent Project Branding -->
         <header class="app-branding">
             <div class="brand-badge-pill">
-                <i class="fa-solid fa-shield-halved"></i> SECURE AUTH PORTAL
+                <i class="fa-solid fa-shield-halved"></i> EMPLOYEE PORTAL
             </div>
             <h1 class="project-title">
                 <i class="fa-solid fa-handshake-angle"></i> Hello Buddy
@@ -40,6 +40,17 @@
             <div class="api-status-pill status-checking" id="apiStatusPill" title="Database connection status">
                 <span class="status-dot"></span>
                 <span id="apiStatusText">Checking database...</span>
+            </div>
+            <div class="portal-nav-controls" aria-label="Portal navigation">
+                <button type="button" id="portalBackBtn" class="portal-nav-btn" title="Back to Login" disabled>
+                    <i class="fa-solid fa-arrow-left"></i>
+                    <span>Back</span>
+                </button>
+                <span class="portal-nav-divider" id="portalNavStep">Login</span>
+                <button type="button" id="portalForwardBtn" class="portal-nav-btn" title="Forward to Registration">
+                    <span>Forward</span>
+                    <i class="fa-solid fa-arrow-right"></i>
+                </button>
             </div>
         </header>
 
@@ -209,9 +220,9 @@
 
                     <div class="input-group select-group">
                         <i class="fa-solid fa-id-badge"></i>
-                        <select id="role" required aria-label="Account Role">
-                            <option value="user">Register as Standard Member / User</option>
-                            <option value="admin">Register as Administrator</option>
+                        <select id="role" required aria-label="Account Type">
+                            <option value="user">Register as User / Employee Account</option>
+                            <option value="admin">Register as Admin Account</option>
                         </select>
                     </div>
 
@@ -269,7 +280,7 @@
             <div class="modal-actions">
                 <button type="button" class="login-btn modal-btn-primary" id="okInfoModal">Got it</button>
             </div>
-        </div>
+t        </div>
     </div>
 
     <script src="script.js"></script>

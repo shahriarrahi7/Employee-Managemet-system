@@ -1,4 +1,8 @@
 backend/
+tests/
+Documentation/
+backups/
 create_database.sql
+create_hellobuddy_db.sql
 start-backend.bat
 .git
