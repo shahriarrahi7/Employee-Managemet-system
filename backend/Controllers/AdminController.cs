@@ -14,12 +14,14 @@ public class AdminController : ControllerBase
     private readonly HelloBuddyDbContext _db;
     private readonly SecurityService _security;
     private readonly AuditService _audit;
+    private readonly LeaveService _leaves;
 
-    public AdminController(HelloBuddyDbContext db, SecurityService security, AuditService audit)
+    public AdminController(HelloBuddyDbContext db, SecurityService security, AuditService audit, LeaveService leaves)
     {
         _db = db;
         _security = security;
         _audit = audit;
+        _leaves = leaves;
     }
 
     [HttpGet("api/health")]
@@ -123,22 +125,66 @@ public class AdminController : ControllerBase
                    ?? await _db.Roles.FirstAsync(r => r.Name == SystemRoles.Employee);
 
         var (hash, salt) = _security.HashPassword(dto.Password);
+        var fullName = _security.CleanOptional(dto.FullName, 120) ?? username;
+        var isActive = dto.IsActive ?? true;
+
+        await using var tx = await _db.Database.BeginTransactionAsync();
         var user = new User
         {
             Username = username,
-            FullName = _security.CleanOptional(dto.FullName, 120) ?? username,
+            FullName = fullName,
             Email = email,
             PasswordHash = hash,
             PasswordSalt = salt,
             LegacyRole = role.Name,
-            IsActive = dto.IsActive ?? true,
+            IsActive = isActive,
             CreatedAt = DateTime.UtcNow
         };
         _db.Users.Add(user);
         await _db.SaveChangesAsync();
 
         _db.UserRoles.Add(new UserRole { UserId = user.Id, RoleId = role.Id, AssignedAt = DateTime.UtcNow });
+
+        // Keep Employees table in sync with admin-created accounts
+        var isAdminAccount = role.Name.Equals(SystemRoles.SuperAdmin, StringComparison.OrdinalIgnoreCase);
+        var preferredDeptCode = isAdminAccount ? "ADMIN" : "OPS";
+        var defaultDept = await _db.Departments.FirstOrDefaultAsync(d => d.IsActive && d.Code == preferredDeptCode)
+                          ?? await _db.Departments.FirstOrDefaultAsync(d => d.IsActive);
+        if (defaultDept is not null)
+        {
+            var safeSlug = new string(username.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
+            if (string.IsNullOrEmpty(safeSlug)) safeSlug = "user";
+            var empEmail = email ?? $"{safeSlug}.{user.Id}@hellobuddy.local";
+            var existingEmp = await _db.Employees.FirstOrDefaultAsync(e => e.Email.ToLower() == empEmail.ToLower());
+            if (existingEmp is not null && existingEmp.UserId is null)
+            {
+                existingEmp.UserId = user.Id;
+                existingEmp.UpdatedAt = DateTime.UtcNow;
+                await _db.SaveChangesAsync();
+                await _leaves.EnsureBalancesForEmployeeAsync(existingEmp.Id, DateTime.UtcNow.Year);
+            }
+            else if (existingEmp is null)
+            {
+                var emp = new Employee
+                {
+                    EmployeeCode = await DatabaseInitializer.GenerateNextEmployeeCodeAsync(_db),
+                    FullName = fullName,
+                    Email = empEmail,
+                    DepartmentId = defaultDept.Id,
+                    UserId = user.Id,
+                    JoiningDate = DateOnly.FromDateTime(DateTime.UtcNow),
+                    EmploymentStatus = isActive ? "Active" : "Inactive",
+                    IsActive = isActive,
+                    CreatedAt = DateTime.UtcNow
+                };
+                _db.Employees.Add(emp);
+                await _db.SaveChangesAsync();
+                await _leaves.EnsureBalancesForEmployeeAsync(emp.Id, DateTime.UtcNow.Year);
+            }
+        }
+
         await _db.SaveChangesAsync();
+        await tx.CommitAsync();
 
         await _audit.LogAsync(auth.UserId, auth.Username, "ADMIN_CREATE_USER", "User", user.Id.ToString(),
             $"Created user '{user.Username}' with role '{role.Name}'.", _security.GetClientIp(HttpContext));
@@ -258,9 +304,9 @@ public class AdminController : ControllerBase
 
     [HttpGet("api/admin/audit-logs")]
     [RequirePermission(AppPermissions.ViewAuditLogs)]
-    public async Task<IActionResult> GetAuditLogs([FromQuery] string? action, [FromQuery] int limit = 100)
+    public async Task<IActionResult> GetAuditLogs([FromQuery] string? action, [FromQuery] int limit = 500)
     {
-        limit = Math.Clamp(limit, 10, 300);
+        limit = Math.Clamp(limit, 10, 2000);
         var query = _db.AuditLogs.AsQueryable();
         if (!string.IsNullOrWhiteSpace(action))
             query = query.Where(l => l.Action.ToLower().Contains(action.Trim().ToLower()));

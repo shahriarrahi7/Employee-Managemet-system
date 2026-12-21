@@ -38,6 +38,9 @@ public static class DatabaseInitializer
             // 5. Seed safe development accounts if Users table is empty (or ensure HR/Manager dev accounts exist)
             await SeedDevelopmentAccountsAndSampleDataAsync(db, security, logger);
 
+            // 6. Backfill 'OnLeave' attendance rows for any previously approved leave requests
+            await BackfillApprovedLeavesToAttendanceAsync(db, logger);
+
             logger.LogInformation("HelloBuddyDB initialized and verified successfully.");
         }
         catch (Exception ex)
@@ -307,29 +310,40 @@ public static class DatabaseInitializer
                     AssignedAt = DateTime.UtcNow
                 });
 
-                // Create linked employee record with unique code & email
+                // Link an existing orphaned Employee record if one matches by email; otherwise create a new linked Employee
                 var empEmail = email ?? (username.Contains('@') ? username : $"{SanitizeCode(username)}@hellobuddy.local");
-                if (await db.Employees.AnyAsync(e => e.Email.ToLower() == empEmail.ToLower()))
-                    empEmail = $"{SanitizeCode(username)}_{user.Id}@hellobuddy.local";
-
-                var empCode = await GenerateNextEmployeeCodeAsync(db);
-                var employee = new Employee
+                var existingEmp = await db.Employees.FirstOrDefaultAsync(e => e.UserId == null && e.Email.ToLower() == empEmail.ToLower());
+                if (existingEmp is not null)
                 {
-                    EmployeeCode = empCode,
-                    FullName = fullName,
-                    Email = empEmail,
-                    DepartmentId = isAdmin ? adminDept.Id : engDept.Id,
-                    DesignationId = isAdmin ? sysDesig?.Id : seDesig?.Id,
-                    UserId = user.Id,
-                    JoiningDate = DateOnly.FromDateTime(createdAt),
-                    EmploymentStatus = isActive ? "Active" : "Inactive",
-                    IsActive = isActive,
-                    CreatedAt = createdAt
-                };
-                db.Employees.Add(employee);
-                await db.SaveChangesAsync();
+                    existingEmp.UserId = user.Id;
+                    existingEmp.UpdatedAt = DateTime.UtcNow;
+                    await db.SaveChangesAsync();
+                    await InitEmployeeLeaveBalancesAsync(db, existingEmp.Id, DateTime.UtcNow.Year);
+                }
+                else
+                {
+                    if (await db.Employees.AnyAsync(e => e.Email.ToLower() == empEmail.ToLower()))
+                        empEmail = $"{SanitizeCode(username)}_{user.Id}@hellobuddy.local";
 
-                await InitEmployeeLeaveBalancesAsync(db, employee.Id, DateTime.UtcNow.Year);
+                    var empCode = await GenerateNextEmployeeCodeAsync(db);
+                    var employee = new Employee
+                    {
+                        EmployeeCode = empCode,
+                        FullName = fullName,
+                        Email = empEmail,
+                        DepartmentId = isAdmin ? adminDept.Id : engDept.Id,
+                        DesignationId = isAdmin ? sysDesig?.Id : seDesig?.Id,
+                        UserId = user.Id,
+                        JoiningDate = DateOnly.FromDateTime(createdAt),
+                        EmploymentStatus = isActive ? "Active" : "Inactive",
+                        IsActive = isActive,
+                        CreatedAt = createdAt
+                    };
+                    db.Employees.Add(employee);
+                    await db.SaveChangesAsync();
+
+                    await InitEmployeeLeaveBalancesAsync(db, employee.Id, DateTime.UtcNow.Year);
+                }
                 migrated++;
             }
 
@@ -465,6 +479,57 @@ public static class DatabaseInitializer
             }
         }
         await db.SaveChangesAsync();
+    }
+
+    private static async Task BackfillApprovedLeavesToAttendanceAsync(HelloBuddyDbContext db, ILogger logger)
+    {
+        var approvedLeaves = await db.LeaveRequests
+            .Include(r => r.LeaveType)
+            .Where(r => r.Status == "Approved")
+            .ToListAsync();
+
+        int added = 0;
+        foreach (var req in approvedLeaves)
+        {
+            var hasWeekdays = false;
+            for (var d = req.StartDate; d <= req.EndDate; d = d.AddDays(1))
+            {
+                if (d.DayOfWeek != DayOfWeek.Saturday && d.DayOfWeek != DayOfWeek.Sunday)
+                {
+                    hasWeekdays = true;
+                    break;
+                }
+            }
+
+            var rawNote = $"{req.LeaveType.Name}: {req.Reason}";
+            var noteText = rawNote.Length > 300 ? rawNote[..300] : rawNote;
+
+            for (var d = req.StartDate; d <= req.EndDate; d = d.AddDays(1))
+            {
+                if (hasWeekdays && (d.DayOfWeek == DayOfWeek.Saturday || d.DayOfWeek == DayOfWeek.Sunday))
+                    continue;
+
+                var existing = await db.Attendance.FirstOrDefaultAsync(a => a.EmployeeId == req.EmployeeId && a.WorkDate == d);
+                if (existing is null)
+                {
+                    db.Attendance.Add(new Attendance
+                    {
+                        EmployeeId = req.EmployeeId,
+                        WorkDate = d,
+                        Status = "OnLeave",
+                        Notes = noteText,
+                        CreatedAt = DateTime.UtcNow
+                    });
+                    added++;
+                }
+            }
+        }
+
+        if (added > 0)
+        {
+            await db.SaveChangesAsync();
+            logger.LogInformation("Backfilled {Count} OnLeave attendance record(s) from approved leaves.", added);
+        }
     }
 
     private static string SanitizeCode(string input)

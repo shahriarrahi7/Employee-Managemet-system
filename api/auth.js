@@ -138,10 +138,8 @@ module.exports = async (req, res) => {
 
         const trimmed = String(username).trim();
         const userAgent = cleanOptional(req.headers['user-agent'], 255);
-        const user = store.users.find(u =>
-            u.username.toLowerCase() === trimmed.toLowerCase() ||
-            (u.email && u.email.toLowerCase() === trimmed.toLowerCase())
-        );
+        const user = store.users.find(u => u.username.toLowerCase() === trimmed.toLowerCase())
+            || store.users.find(u => u.email && u.email.toLowerCase() === trimmed.toLowerCase());
 
         if (!user) {
             writeAudit(null, trimmed, 'LOGIN_FAILED', 'Unknown username attempted login.', ip, 'User');

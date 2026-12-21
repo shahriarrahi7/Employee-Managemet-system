@@ -60,6 +60,19 @@ const fmtTime = (v) => {
     const d = new Date(v);
     return Number.isNaN(d.getTime()) ? '—' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 };
+const localTodayStr = () => {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+};
+
+const humanizeCol = (key) => String(key || '')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, c => c.toUpperCase());
+
 const fmtMinutes = (m) => {
     if (m === null || m === undefined) return '—';
     const h = Math.floor(m / 60);
@@ -637,7 +650,7 @@ async function viewDashboard(el) {
 async function viewEmployees(el) {
     const qs = new URLSearchParams({
         page: String(state.empPage),
-        pageSize: '12',
+        pageSize: '25',
         ...(state.empSearch ? { search: state.empSearch } : {}),
         ...(state.empDept ? { departmentId: state.empDept } : {}),
         ...(state.empStatus ? { status: state.empStatus } : {})
@@ -911,7 +924,7 @@ function openDeptModal(dept, el) {
 async function viewMyAttendance(el) {
     const { ok, data } = await api('/attendance/my');
     const items = ok && Array.isArray(data) ? data : [];
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = localTodayStr();
     const todayRec = items.find(a => String(a.workDate).startsWith(todayStr));
 
     const rows = items.map(a => `
@@ -921,7 +934,8 @@ async function viewMyAttendance(el) {
             <td>${fmtTime(a.checkOutTime)}</td>
             <td>${fmtMinutes(a.workMinutes)}</td>
             <td>${statusBadge(a.status)}</td>
-            <td><button class="ems-btn ems-btn-sm" data-corr-id="${a.id}"><i class="fa-solid fa-pen-to-square"></i> Request Correction</button></td>
+            <td>${esc(a.notes || '—')}</td>
+            <td>${a.checkInTime ? `<button class="ems-btn ems-btn-sm" data-corr-id="${a.id}"><i class="fa-solid fa-pen-to-square"></i> Request Correction</button>` : '<span style="color:var(--ems-muted);font-size:12px;">On Leave</span>'}</td>
         </tr>
     `).join('');
 
@@ -938,11 +952,11 @@ async function viewMyAttendance(el) {
             </div>
         </div>
         <div class="ems-card">
-            <div class="ems-card-header"><h3><i class="fa-solid fa-clock-rotate-left"></i> My Attendance History</h3></div>
+            <div class="ems-card-header"><h3><i class="fa-solid fa-clock-rotate-left"></i> My Attendance History (${items.length})</h3></div>
             <div class="ems-table-wrap">
                 <table class="ems-table">
-                    <thead><tr><th>Date</th><th>Check In</th><th>Check Out</th><th>Worked</th><th>Status</th><th>Action</th></tr></thead>
-                    <tbody>${rows || '<tr><td colspan="6" class="ems-empty">No attendance records yet.</td></tr>'}</tbody>
+                    <thead><tr><th>Date</th><th>Check In</th><th>Check Out</th><th>Worked</th><th>Status</th><th>Notes</th><th>Action</th></tr></thead>
+                    <tbody>${rows || '<tr><td colspan="7" class="ems-empty">No attendance records yet.</td></tr>'}</tbody>
                 </table>
             </div>
         </div>
@@ -991,12 +1005,41 @@ async function viewMyAttendance(el) {
 
 // ==================== VIEW: ADMIN/HR ATTENDANCE ====================
 async function viewAttendanceAdmin(el) {
-    const [attRes, corrRes] = await Promise.all([api('/attendance'), api('/attendance/corrections')]);
-    const attRows = (attRes.data || []).map(a => `
-        <tr><td>${fmtDate(a.workDate)}</td><td><strong>${esc(a.employeeName)}</strong><br><small style="color:var(--ems-muted);">${esc(a.employeeCode)}</small></td><td>${esc(a.departmentName)}</td><td>${fmtTime(a.checkInTime)}</td><td>${fmtTime(a.checkOutTime)}</td><td>${fmtMinutes(a.workMinutes)}</td><td>${statusBadge(a.status)}</td></tr>
+    const [attRes, corrRes, leaveRes] = await Promise.all([
+        api('/attendance'),
+        api('/attendance/corrections'),
+        api('/leaves')
+    ]);
+    const allAtt = attRes.ok && Array.isArray(attRes.data) ? attRes.data : [];
+    const allCorr = corrRes.ok && Array.isArray(corrRes.data) ? corrRes.data : [];
+    const allLeaves = leaveRes.ok && Array.isArray(leaveRes.data) ? leaveRes.data : [];
+    const deptOpts = state.departments.map(d => `<option value="${d.id}">${esc(d.name)}</option>`).join('');
+
+    const renderAttTable = (items) => items.map(a => `
+        <tr>
+            <td>${fmtDate(a.workDate)}</td>
+            <td><strong>${esc(a.employeeName)}</strong><br><small style="color:var(--ems-muted);">${esc(a.employeeCode)}</small></td>
+            <td>${esc(a.departmentName)}</td>
+            <td>${fmtTime(a.checkInTime)}</td>
+            <td>${fmtTime(a.checkOutTime)}</td>
+            <td>${fmtMinutes(a.workMinutes)}</td>
+            <td>${statusBadge(a.status)}</td>
+            <td>${esc(a.notes || '—')}</td>
+        </tr>
+    `).join('') || '<tr><td colspan="8" class="ems-empty">No attendance records match the current filter.</td></tr>';
+
+    const leaveRows = allLeaves.map(l => `
+        <tr>
+            <td><strong>${esc(l.employeeName)}</strong><br><small style="color:var(--ems-muted);">${esc(l.employeeCode || '')} ${l.departmentName ? '• ' + esc(l.departmentName) : ''}</small></td>
+            <td>${esc(l.leaveTypeName)}</td>
+            <td>${fmtDate(l.startDate)} → ${fmtDate(l.endDate)} (${l.totalDays}d)</td>
+            <td>${esc(l.reason || '—')}</td>
+            <td>${statusBadge(l.status)}</td>
+            <td>${fmtDT(l.createdAt)}</td>
+        </tr>
     `).join('');
 
-    const corrRows = (corrRes.data || []).map(c => `
+    const corrRows = allCorr.map(c => `
         <tr>
             <td>${fmtDate(c.workDate)}</td>
             <td><strong>${esc(c.employeeName)}</strong></td>
@@ -1014,14 +1057,66 @@ async function viewAttendanceAdmin(el) {
 
     el.innerHTML = `
         <div class="ems-card">
-            <div class="ems-card-header"><h3><i class="fa-solid fa-calendar-check"></i> Organization Attendance Records</h3></div>
-            <div class="ems-table-wrap"><table class="ems-table"><thead><tr><th>Date</th><th>Employee</th><th>Department</th><th>In</th><th>Out</th><th>Worked</th><th>Status</th></tr></thead><tbody>${attRows || '<tr><td colspan="7" class="ems-empty">No attendance records yet.</td></tr>'}</tbody></table></div>
+            <div class="ems-card-header">
+                <h3><i class="fa-solid fa-calendar-check"></i> Organization Attendance Records (<span id="attCount">${allAtt.length}</span>)</h3>
+                <button class="ems-btn ems-btn-sm" id="attRefreshBtn"><i class="fa-solid fa-rotate"></i> Refresh</button>
+            </div>
+            <div class="ems-toolbar">
+                <div class="ems-filter-row">
+                    <select class="ems-select" id="attDeptFilter"><option value="">All Departments</option>${deptOpts}</select>
+                    <select class="ems-select" id="attStatusFilter">
+                        <option value="">All Statuses</option>
+                        <option value="Present">Present</option>
+                        <option value="Late">Late</option>
+                        <option value="HalfDay">HalfDay</option>
+                        <option value="OnLeave">OnLeave</option>
+                        <option value="Absent">Absent</option>
+                    </select>
+                    <input class="ems-input" type="date" id="attFromFilter" title="From Date">
+                    <input class="ems-input" type="date" id="attToFilter" title="To Date">
+                    <button class="ems-btn" id="attClearBtn"><i class="fa-solid fa-xmark"></i> Clear</button>
+                </div>
+            </div>
+            <div class="ems-table-wrap"><table class="ems-table"><thead><tr><th>Date</th><th>Employee</th><th>Department</th><th>In</th><th>Out</th><th>Worked</th><th>Status</th><th>Notes</th></tr></thead><tbody id="attTableBody">${renderAttTable(allAtt)}</tbody></table></div>
         </div>
         <div class="ems-card">
-            <div class="ems-card-header"><h3><i class="fa-solid fa-pen-to-square"></i> Attendance Correction Requests</h3></div>
+            <div class="ems-card-header"><h3><i class="fa-solid fa-plane-departure"></i> Employees on Leave / Leave Records (${allLeaves.length})</h3></div>
+            <div class="ems-table-wrap"><table class="ems-table"><thead><tr><th>Employee</th><th>Leave Type</th><th>Leave Dates</th><th>Reason</th><th>Status</th><th>Applied On</th></tr></thead><tbody>${leaveRows || '<tr><td colspan="6" class="ems-empty">No employee leave records yet.</td></tr>'}</tbody></table></div>
+        </div>
+        <div class="ems-card">
+            <div class="ems-card-header"><h3><i class="fa-solid fa-pen-to-square"></i> Attendance Correction Requests (${allCorr.length})</h3></div>
             <div class="ems-table-wrap"><table class="ems-table"><thead><tr><th>Date</th><th>Employee</th><th>Requested Status</th><th>Reason</th><th>Status</th><th>Decision</th></tr></thead><tbody>${corrRows || '<tr><td colspan="6" class="ems-empty">No correction requests.</td></tr>'}</tbody></table></div>
         </div>
     `;
+
+    const applyAttFilter = () => {
+        const deptId = document.getElementById('attDeptFilter').value;
+        const st = document.getElementById('attStatusFilter').value.toLowerCase();
+        const from = document.getElementById('attFromFilter').value;
+        const to = document.getElementById('attToFilter').value;
+        const filtered = allAtt.filter(a => {
+            if (deptId && String(a.departmentId) !== deptId) return false;
+            if (st && String(a.status || '').toLowerCase() !== st) return false;
+            const wd = String(a.workDate || '').slice(0, 10);
+            if (from && wd < from) return false;
+            if (to && wd > to) return false;
+            return true;
+        });
+        document.getElementById('attCount').textContent = String(filtered.length);
+        document.getElementById('attTableBody').innerHTML = renderAttTable(filtered);
+    };
+    ['attDeptFilter', 'attStatusFilter', 'attFromFilter', 'attToFilter'].forEach(id => {
+        document.getElementById(id)?.addEventListener('change', applyAttFilter);
+    });
+    document.getElementById('attClearBtn')?.addEventListener('click', () => {
+        document.getElementById('attDeptFilter').value = '';
+        document.getElementById('attStatusFilter').value = '';
+        document.getElementById('attFromFilter').value = '';
+        document.getElementById('attToFilter').value = '';
+        applyAttFilter();
+    });
+    document.getElementById('attRefreshBtn')?.addEventListener('click', () => viewAttendanceAdmin(el));
+
     el.querySelectorAll('[data-crev]').forEach(b => b.addEventListener('click', async () => {
         const r = await api(`/attendance/corrections/${b.getAttribute('data-crev')}/review`, { method: 'PATCH', body: { decision: b.getAttribute('data-dec') } });
         toast(r.data?.message || 'Updated.', r.ok ? 'success' : 'error');
@@ -1031,43 +1126,78 @@ async function viewAttendanceAdmin(el) {
 
 // ==================== VIEW: MY LEAVES ====================
 async function viewMyLeaves(el) {
+    if (!state.leaveTypes.length) {
+        const ltRes = await api('/leaves/types');
+        if (ltRes.ok) state.leaveTypes = ltRes.data || [];
+    }
     const [balRes, reqRes] = await Promise.all([api('/leaves/balance'), api('/leaves/my')]);
-    const balCards = (balRes.data || []).map(b => `
+    const balList = balRes.ok && Array.isArray(balRes.data) ? balRes.data : [];
+    const reqList = reqRes.ok && Array.isArray(reqRes.data) ? reqRes.data : [];
+
+    const balCards = balList.map(b => `
         <div class="ems-kpi-card"><div class="ems-kpi-icon ic-indigo"><i class="fa-solid fa-calendar-plus"></i></div><div><span class="ems-kpi-label">${esc(b.leaveTypeName)}</span><div class="ems-kpi-value">${b.remainingDays}</div><span class="ems-kpi-sub">${b.usedDays} used / ${b.allocatedDays}</span></div></div>
     `).join('');
 
-    const rows = (reqRes.data || []).map(r => `
+    const renderRows = (list) => list.map(r => `
         <tr>
-            <td><strong>${esc(r.leaveTypeName)}</strong></td>
+            <td><strong>${esc(r.leaveTypeName)}</strong><br><small style="color:var(--ems-muted);">#${r.id} • Applied ${fmtDT(r.createdAt)}</small></td>
             <td>${fmtDate(r.startDate)} → ${fmtDate(r.endDate)}</td>
             <td>${r.totalDays} day(s)</td>
             <td>${esc(r.reason)}</td>
-            <td>${statusBadge(r.status)}</td>
-            <td>${r.status === 'Pending' ? `<button class="ems-btn ems-btn-sm ems-btn-danger" data-lcancel="${r.id}">Cancel</button>` : esc(r.approvedBy || '—')}</td>
+            <td>${statusBadge(r.status)}${r.decisionComment ? `<br><small style="color:var(--ems-muted);">${esc(r.decisionComment)}</small>` : ''}</td>
+            <td>${r.status === 'Pending' ? `<button class="ems-btn ems-btn-sm ems-btn-danger" data-lcancel="${r.id}">Cancel</button>` : `${esc(r.approvedBy || '—')}${r.decisionAt ? `<br><small style="color:var(--ems-muted);">${fmtDT(r.decisionAt)}</small>` : ''}`}</td>
         </tr>
-    `).join('');
+    `).join('') || '<tr><td colspan="6" class="ems-empty">No leave history records found.</td></tr>';
 
     el.innerHTML = `
-        <div class="ems-kpi-grid">${balCards || ''}</div>
+        <div class="ems-kpi-grid">${balCards || '<div class="ems-empty">No leave balances initialized.</div>'}</div>
         <div class="ems-card">
             <div class="ems-card-header">
-                <h2><i class="fa-solid fa-plane-departure"></i> My Leave History</h2>
-                <button class="ems-btn ems-btn-primary" id="applyLeaveBtn"><i class="fa-solid fa-plus"></i> Apply for Leave</button>
+                <h2><i class="fa-solid fa-plane-departure"></i> My Leave History (<span id="myLeaveCount">${reqList.length}</span>)</h2>
+                <div class="ems-filter-row">
+                    <select class="ems-select" id="myLeaveStatusFilter">
+                        <option value="">All Statuses</option>
+                        <option value="Pending">Pending</option>
+                        <option value="Approved">Approved</option>
+                        <option value="Rejected">Rejected</option>
+                        <option value="Cancelled">Cancelled</option>
+                    </select>
+                    <button class="ems-btn ems-btn-primary" id="applyLeaveBtn"><i class="fa-solid fa-plus"></i> Apply for Leave</button>
+                </div>
             </div>
-            <div class="ems-table-wrap"><table class="ems-table"><thead><tr><th>Type</th><th>Dates</th><th>Days</th><th>Reason</th><th>Status</th><th>Action</th></tr></thead><tbody>${rows || '<tr><td colspan="6" class="ems-empty">No leave applications yet.</td></tr>'}</tbody></table></div>
+            <div class="ems-table-wrap"><table class="ems-table"><thead><tr><th>Leave Type</th><th>Dates</th><th>Days</th><th>Reason</th><th>Status</th><th>Action / Reviewer</th></tr></thead><tbody id="myLeaveTbody">${renderRows(reqList)}</tbody></table></div>
         </div>
     `;
+
+    const bindCancel = () => {
+        el.querySelectorAll('[data-lcancel]').forEach(b => b.addEventListener('click', async () => {
+            const r = await api(`/leaves/${b.getAttribute('data-lcancel')}/cancel`, { method: 'PATCH' });
+            toast(r.data?.message || 'Cancelled.', r.ok ? 'success' : 'error');
+            if (r.ok) viewMyLeaves(el);
+        }));
+    };
+    bindCancel();
+
+    document.getElementById('myLeaveStatusFilter')?.addEventListener('change', (e) => {
+        const st = e.target.value.toLowerCase();
+        const filtered = st ? reqList.filter(r => String(r.status || '').toLowerCase() === st) : reqList;
+        document.getElementById('myLeaveCount').textContent = String(filtered.length);
+        document.getElementById('myLeaveTbody').innerHTML = renderRows(filtered);
+        bindCancel();
+    });
+
     document.getElementById('applyLeaveBtn')?.addEventListener('click', () => {
         const opts = state.leaveTypes.map(t => `<option value="${t.id}">${esc(t.name)} (${t.defaultDaysPerYear}d/yr)</option>`).join('');
+        const today = localTodayStr();
         openModal('Apply for Leave', `
             <div id="lvErr" class="ems-alert"></div>
             <form id="lvForm">
                 <div class="ems-field"><label>Leave Type *</label><select class="ems-select" id="lvType" required>${opts}</select></div>
                 <div class="ems-form-grid">
-                    <div class="ems-field"><label>Start Date *</label><input class="ems-input" type="date" id="lvStart" required></div>
-                    <div class="ems-field"><label>End Date *</label><input class="ems-input" type="date" id="lvEnd" required></div>
+                    <div class="ems-field"><label>Start Date *</label><input class="ems-input" type="date" id="lvStart" value="${today}" required></div>
+                    <div class="ems-field"><label>End Date *</label><input class="ems-input" type="date" id="lvEnd" value="${today}" required></div>
                 </div>
-                <div class="ems-field"><label>Reason *</label><textarea class="ems-textarea" id="lvReason" rows="3" required minlength="5"></textarea></div>
+                <div class="ems-field"><label>Reason *</label><textarea class="ems-textarea" id="lvReason" rows="3" required minlength="5" placeholder="Enter reason for leave (min 5 characters)..."></textarea></div>
                 <div class="ems-modal-actions">
                     <button type="button" class="ems-btn" onclick="window.__emsCloseModal()">Cancel</button>
                     <button type="submit" class="ems-btn ems-btn-primary">Submit Application</button>
@@ -1082,24 +1212,21 @@ async function viewMyLeaves(el) {
                 endDate: document.getElementById('lvEnd').value,
                 reason: document.getElementById('lvReason').value.trim()
             }});
-            if (r.ok) { closeModal(); toast(r.data?.message || 'Leave applied!', 'success'); viewMyLeaves(el); }
-            else modalAlert('lvErr', r.data?.message || 'Failed.');
+            if (r.ok) { closeModal(); toast(r.data?.message || 'Leave applied and saved to history!', 'success'); viewMyLeaves(el); }
+            else modalAlert('lvErr', r.data?.message || 'Failed to submit leave request.');
         });
     });
-    el.querySelectorAll('[data-lcancel]').forEach(b => b.addEventListener('click', async () => {
-        const r = await api(`/leaves/${b.getAttribute('data-lcancel')}/cancel`, { method: 'PATCH' });
-        toast(r.data?.message || 'Cancelled.', r.ok ? 'success' : 'error');
-        if (r.ok) viewMyLeaves(el);
-    }));
 }
 
 // ==================== VIEW: LEAVE APPROVALS ====================
 async function viewLeaveApprovals(el) {
     const { ok, data } = await api('/leaves');
-    const rows = (data || []).map(r => `
+    const allLeaves = ok && Array.isArray(data) ? data : [];
+
+    const renderRows = (list) => list.map(r => `
         <tr>
-            <td><strong>${esc(r.employeeName)}</strong><br><small style="color:var(--ems-muted);">${esc(r.departmentName)}</small></td>
-            <td>${esc(r.leaveTypeName)}</td>
+            <td><strong>${esc(r.employeeName)}</strong><br><small style="color:var(--ems-muted);">${esc(r.employeeCode || '')} ${r.departmentName ? '• ' + esc(r.departmentName) : ''}</small></td>
+            <td>${esc(r.leaveTypeName)}<br><small style="color:var(--ems-muted);">Applied ${fmtDT(r.createdAt)}</small></td>
             <td>${fmtDate(r.startDate)} → ${fmtDate(r.endDate)} (${r.totalDays}d)</td>
             <td>${esc(r.reason)}</td>
             <td>${statusBadge(r.status)}</td>
@@ -1107,22 +1234,47 @@ async function viewLeaveApprovals(el) {
                 <div class="ems-filter-row">
                     <button class="ems-btn ems-btn-sm ems-btn-success" data-ldec="${r.id}" data-act="approve">Approve</button>
                     <button class="ems-btn ems-btn-sm ems-btn-danger" data-ldec="${r.id}" data-act="reject">Reject</button>
-                </div>` : esc(r.approvedBy || '—')}
+                </div>` : `${esc(r.approvedBy || '—')}${r.decisionAt ? `<br><small style="color:var(--ems-muted);">${fmtDT(r.decisionAt)}</small>` : ''}`}
             </td>
         </tr>
-    `).join('');
+    `).join('') || '<tr><td colspan="6" class="ems-empty">No leave requests found.</td></tr>';
 
     el.innerHTML = `
         <div class="ems-card">
-            <div class="ems-card-header"><h2><i class="fa-solid fa-clipboard-check"></i> Leave Requests &amp; Approvals</h2></div>
-            <div class="ems-table-wrap"><table class="ems-table"><thead><tr><th>Employee</th><th>Type</th><th>Dates</th><th>Reason</th><th>Status</th><th>Decision</th></tr></thead><tbody>${rows || '<tr><td colspan="6" class="ems-empty">No leave requests.</td></tr>'}</tbody></table></div>
+            <div class="ems-card-header">
+                <h2><i class="fa-solid fa-clipboard-check"></i> Leave Requests &amp; History (<span id="leaveAppCount">${allLeaves.length}</span>)</h2>
+                <div class="ems-filter-row">
+                    <select class="ems-select" id="leaveAppStatusFilter">
+                        <option value="">All Statuses</option>
+                        <option value="Pending">Pending</option>
+                        <option value="Approved">Approved</option>
+                        <option value="Rejected">Rejected</option>
+                        <option value="Cancelled">Cancelled</option>
+                    </select>
+                    <button class="ems-btn ems-btn-sm" id="leaveAppRefreshBtn"><i class="fa-solid fa-rotate"></i> Refresh</button>
+                </div>
+            </div>
+            <div class="ems-table-wrap"><table class="ems-table"><thead><tr><th>Employee</th><th>Type</th><th>Dates</th><th>Reason</th><th>Status</th><th>Decision</th></tr></thead><tbody id="leaveAppTbody">${renderRows(allLeaves)}</tbody></table></div>
         </div>
     `;
-    el.querySelectorAll('[data-ldec]').forEach(b => b.addEventListener('click', async () => {
-        const r = await api(`/leaves/${b.getAttribute('data-ldec')}/${b.getAttribute('data-act')}`, { method: 'PATCH', body: { comment: '' } });
-        toast(r.data?.message || 'Processed.', r.ok ? 'success' : 'error');
-        if (r.ok) viewLeaveApprovals(el);
-    }));
+
+    const bindDecisions = () => {
+        el.querySelectorAll('[data-ldec]').forEach(b => b.addEventListener('click', async () => {
+            const r = await api(`/leaves/${b.getAttribute('data-ldec')}/${b.getAttribute('data-act')}`, { method: 'PATCH', body: { comment: '' } });
+            toast(r.data?.message || 'Processed.', r.ok ? 'success' : 'error');
+            if (r.ok) viewLeaveApprovals(el);
+        }));
+    };
+    bindDecisions();
+
+    document.getElementById('leaveAppStatusFilter')?.addEventListener('change', (e) => {
+        const st = e.target.value.toLowerCase();
+        const filtered = st ? allLeaves.filter(r => String(r.status || '').toLowerCase() === st) : allLeaves;
+        document.getElementById('leaveAppCount').textContent = String(filtered.length);
+        document.getElementById('leaveAppTbody').innerHTML = renderRows(filtered);
+        bindDecisions();
+    });
+    document.getElementById('leaveAppRefreshBtn')?.addEventListener('click', () => viewLeaveApprovals(el));
 }
 
 // ==================== VIEW: REPORTS ====================
@@ -1136,45 +1288,125 @@ async function viewReports(el) {
             </div>
             <div class="ems-toolbar no-print">
                 <div class="ems-filter-row">
-                    <select class="ems-select" id="repType"><option value="employees">Employee Report</option><option value="attendance">Attendance Report</option><option value="leaves">Leave Report</option></select>
+                    <select class="ems-select" id="repType">
+                        <option value="all">All Reports (Employees + Attendance + Leaves)</option>
+                        <option value="employees">Employee Report</option>
+                        <option value="attendance">Attendance Report</option>
+                        <option value="leaves">Leave Report</option>
+                    </select>
                     <select class="ems-select" id="repDept"><option value="">All Departments</option>${deptOpts}</select>
-                    <input class="ems-input" type="date" id="repFrom">
-                    <input class="ems-input" type="date" id="repTo">
+                    <select class="ems-select" id="repStatus"><option value="">All Statuses</option></select>
+                    <input class="ems-input" type="date" id="repFrom" title="From Date">
+                    <input class="ems-input" type="date" id="repTo" title="To Date">
+                    <button class="ems-btn" id="repClearBtn"><i class="fa-solid fa-xmark"></i> Clear</button>
                     <button class="ems-btn ems-btn-primary" id="repRunBtn"><i class="fa-solid fa-play"></i> Generate</button>
                     <button class="ems-btn ems-btn-success" id="repCsvBtn"><i class="fa-solid fa-file-csv"></i> Download CSV</button>
                 </div>
             </div>
-            <div id="repResult"><div class="ems-empty">Choose report filters and click Generate.</div></div>
+            <div id="repResult"><div class="ems-empty">Loading reports...</div></div>
         </div>
     `;
-    const buildQs = () => {
+
+    const syncStatusOptions = () => {
+        const type = document.getElementById('repType').value;
+        const stEl = document.getElementById('repStatus');
+        const map = {
+            all: [],
+            employees: ['Active', 'Inactive', 'OnLeave', 'Terminated'],
+            attendance: ['Present', 'Late', 'HalfDay', 'OnLeave', 'Absent'],
+            leaves: ['Pending', 'Approved', 'Rejected', 'Cancelled']
+        };
+        const opts = map[type] || [];
+        stEl.innerHTML = `<option value="">All Statuses</option>` + opts.map(s => `<option value="${s}">${s}</option>`).join('');
+        stEl.disabled = type === 'all';
+    };
+
+    const buildQs = (includeStatus = true) => {
         const p = new URLSearchParams();
         const dept = document.getElementById('repDept').value;
         const from = document.getElementById('repFrom').value;
         const to = document.getElementById('repTo').value;
+        const st = document.getElementById('repStatus').value;
         if (dept) p.set('departmentId', dept);
         if (from) p.set('from', from);
         if (to) p.set('to', to);
+        if (includeStatus && st) p.set('status', st);
         return p.toString();
     };
+
+    const renderSection = (title, res) => {
+        if (!res.ok) {
+            return `<div class="ems-card" style="margin-top:14px;">
+                <div class="ems-card-header"><h3>${esc(title)}</h3></div>
+                <div class="ems-alert error">${esc(res.data?.message || `Failed to load ${title}.`)}</div>
+            </div>`;
+        }
+        const rows = res.data?.rows || [];
+        const meta = `<p style="font-size:12px;color:var(--ems-muted);margin-bottom:8px;">Report: <strong>${esc(res.data?.report || title)}</strong> • Records: <strong>${res.data?.count ?? rows.length}</strong> • Generated: ${fmtDT(res.data?.generatedAt)}</p>`;
+        if (!rows.length) {
+            return `<div class="ems-card" style="margin-top:14px;">
+                <div class="ems-card-header"><h3>${esc(title)} (0)</h3></div>
+                ${meta}
+                <div class="ems-empty">No ${esc(title.toLowerCase())} records found for the selected filters. Try clearing date or department filters, or add records first.</div>
+            </div>`;
+        }
+        const cols = Object.keys(rows[0]);
+        return `<div class="ems-card" style="margin-top:14px;">
+            <div class="ems-card-header"><h3>${esc(title)} (${rows.length})</h3></div>
+            ${meta}
+            <div class="ems-table-wrap"><table class="ems-table"><thead><tr>${cols.map(c => `<th>${esc(humanizeCol(c))}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${cols.map(c => `<td>${esc(r[c] ?? '')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+        </div>`;
+    };
+
     const run = async () => {
         const type = document.getElementById('repType').value;
-        const qs = buildQs();
-        const { ok, data } = await api(`/reports/${type}${qs ? '?' + qs : ''}`);
         const target = document.getElementById('repResult');
-        if (!ok || !data?.rows?.length) { target.innerHTML = `<div class="ems-empty">No matching rows found.</div>`; return; }
-        const cols = Object.keys(data.rows[0]);
-        target.innerHTML = `
-            <p style="font-size:12px;color:var(--ems-muted);margin-bottom:8px;">Report: <strong>${esc(data.report)}</strong> • Rows: <strong>${data.count}</strong> • Generated: ${fmtDT(data.generatedAt)}</p>
-            <div class="ems-table-wrap"><table class="ems-table"><thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${data.rows.map(r => `<tr>${cols.map(c => `<td>${esc(r[c])}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
-        `;
+        target.innerHTML = `<div class="ems-empty"><i class="fa-solid fa-spinner fa-spin"></i> Generating report...</div>`;
+
+        if (type === 'all') {
+            const qs = buildQs(false);
+            const [eRes, aRes, lRes] = await Promise.all([
+                api(`/reports/employees${qs ? '?' + qs : ''}`),
+                api(`/reports/attendance${qs ? '?' + qs : ''}`),
+                api(`/reports/leaves${qs ? '?' + qs : ''}`)
+            ]);
+            target.innerHTML =
+                renderSection('Employee Report', eRes) +
+                renderSection('Attendance Report', aRes) +
+                renderSection('Leave Report', lRes);
+            return;
+        }
+
+        const qs = buildQs(true);
+        const res = await api(`/reports/${type}${qs ? '?' + qs : ''}`);
+        const titles = { employees: 'Employee Report', attendance: 'Attendance Report', leaves: 'Leave Report' };
+        target.innerHTML = renderSection(titles[type] || 'Report', res);
     };
+
+    document.getElementById('repType').addEventListener('change', () => { syncStatusOptions(); run(); });
+    ['repDept', 'repStatus', 'repFrom', 'repTo'].forEach(id => document.getElementById(id).addEventListener('change', run));
+    document.getElementById('repClearBtn').addEventListener('click', () => {
+        document.getElementById('repDept').value = '';
+        document.getElementById('repStatus').value = '';
+        document.getElementById('repFrom').value = '';
+        document.getElementById('repTo').value = '';
+        run();
+    });
     document.getElementById('repRunBtn').addEventListener('click', run);
     document.getElementById('repCsvBtn').addEventListener('click', () => {
         const type = document.getElementById('repType').value;
-        const qs = buildQs();
+        if (type === 'all') {
+            const qs = buildQs(false);
+            const suffix = qs ? '&' + qs : '';
+            downloadCsv(`/reports/employees?format=csv${suffix}`, 'employees_report.csv');
+            setTimeout(() => downloadCsv(`/reports/attendance?format=csv${suffix}`, 'attendance_report.csv'), 250);
+            setTimeout(() => downloadCsv(`/reports/leaves?format=csv${suffix}`, 'leaves_report.csv'), 500);
+            return;
+        }
+        const qs = buildQs(true);
         downloadCsv(`/reports/${type}?format=csv${qs ? '&' + qs : ''}`, `${type}_report.csv`);
     });
+    syncStatusOptions();
     run();
 }
 
@@ -1360,7 +1592,7 @@ async function viewRoles(el) {
 
 // ==================== VIEW: AUDIT LOGS ====================
 async function viewAuditLogs(el) {
-    const { ok, data } = await api('/admin/audit-logs?limit=150');
+    const { ok, data } = await api('/admin/audit-logs?limit=500');
     const lines = (data || []).map(l => {
         const act = String(l.action || '');
         const cls = /FAIL|LOCK|BLOCK|REVOKE|DEACTIVAT|REJECT/.test(act) ? 'ems-log-warn' : 'ems-log-ok';

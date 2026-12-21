@@ -131,8 +131,7 @@ public class AttendanceController : ControllerBase
         if (to.HasValue) query = query.Where(a => a.WorkDate <= to.Value);
 
         var items = await query
-            .OrderByDescending(a => a.WorkDate)
-            .Take(100)
+            .OrderByDescending(a => a.WorkDate).ThenByDescending(a => a.Id)
             .Select(a => new
             {
                 id = a.Id,
@@ -173,7 +172,6 @@ public class AttendanceController : ControllerBase
 
         var items = await query
             .OrderByDescending(a => a.WorkDate).ThenByDescending(a => a.Id)
-            .Take(200)
             .Select(a => new
             {
                 id = a.Id,
@@ -289,7 +287,6 @@ public class AttendanceController : ControllerBase
 
         var items = await query
             .OrderByDescending(c => c.CreatedAt)
-            .Take(100)
             .Select(c => new
             {
                 id = c.Id,

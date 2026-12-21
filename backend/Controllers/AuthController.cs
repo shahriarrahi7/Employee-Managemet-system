@@ -107,8 +107,18 @@ public class AuthController : ControllerBase
                           ?? await _db.Departments.FirstOrDefaultAsync(d => d.IsActive);
         if (defaultDept is not null)
         {
-            var empEmail = email ?? $"{new string(username.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray())}.{user.Id}@hellobuddy.local";
-            if (!await _db.Employees.AnyAsync(e => e.Email.ToLower() == empEmail.ToLower()))
+            var safeSlug = new string(username.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
+            if (string.IsNullOrEmpty(safeSlug)) safeSlug = "user";
+            var empEmail = email ?? $"{safeSlug}.{user.Id}@hellobuddy.local";
+            var existingEmp = await _db.Employees.FirstOrDefaultAsync(e => e.Email.ToLower() == empEmail.ToLower());
+            if (existingEmp is not null && existingEmp.UserId is null)
+            {
+                existingEmp.UserId = user.Id;
+                existingEmp.UpdatedAt = DateTime.UtcNow;
+                await _db.SaveChangesAsync();
+                await _leaves.EnsureBalancesForEmployeeAsync(existingEmp.Id, DateTime.UtcNow.Year);
+            }
+            else if (existingEmp is null)
             {
                 var emp = new Employee
                 {
@@ -163,9 +173,11 @@ public class AuthController : ControllerBase
                     .ThenInclude(r => r.RolePermissions)
                         .ThenInclude(rp => rp.Permission)
             .Include(u => u.Employee)
-            .FirstOrDefaultAsync(u =>
+            .Where(u =>
                 u.Username.ToLower() == identifier.ToLower() ||
-                (u.Email != null && u.Email.ToLower() == identifier.ToLower()));
+                (u.Email != null && u.Email.ToLower() == identifier.ToLower()))
+            .OrderBy(u => u.Username.ToLower() == identifier.ToLower() ? 0 : 1)
+            .FirstOrDefaultAsync();
 
         if (user is null)
         {
@@ -603,7 +615,7 @@ public class AuthController : ControllerBase
         var logs = await _db.AuditLogs
             .Where(l => l.UserId == auth.UserId || (l.Username != null && l.Username.ToLower() == auth.Username.ToLower()))
             .OrderByDescending(l => l.CreatedAt)
-            .Take(20)
+            .Take(100)
             .Select(l => new
             {
                 id = l.Id,

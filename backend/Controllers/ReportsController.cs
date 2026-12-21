@@ -106,7 +106,6 @@ public class ReportsController : ControllerBase
 
         var rows = await query
             .OrderByDescending(a => a.WorkDate).ThenBy(a => a.Employee.EmployeeCode)
-            .Take(500)
             .Select(a => new
             {
                 WorkDate = a.WorkDate.ToString("yyyy-MM-dd"),
@@ -116,14 +115,15 @@ public class ReportsController : ControllerBase
                 CheckIn = a.CheckInTime.HasValue ? a.CheckInTime.Value.ToString("u") : "",
                 CheckOut = a.CheckOutTime.HasValue ? a.CheckOutTime.Value.ToString("u") : "",
                 WorkMinutes = a.WorkMinutes ?? 0,
-                a.Status
+                a.Status,
+                Notes = a.Notes ?? ""
             })
             .ToListAsync();
 
         if (string.Equals(format, "csv", StringComparison.OrdinalIgnoreCase))
         {
             var sb = new StringBuilder();
-            sb.AppendLine("WorkDate,EmployeeCode,EmployeeName,Department,CheckInUTC,CheckOutUTC,WorkMinutes,Status");
+            sb.AppendLine("WorkDate,EmployeeCode,EmployeeName,Department,CheckInUTC,CheckOutUTC,WorkMinutes,Status,Notes");
             foreach (var r in rows)
             {
                 sb.AppendLine(string.Join(",",
@@ -134,7 +134,8 @@ public class ReportsController : ControllerBase
                     _security.EscapeCsvCell(r.CheckIn),
                     _security.EscapeCsvCell(r.CheckOut),
                     _security.EscapeCsvCell(r.WorkMinutes),
-                    _security.EscapeCsvCell(r.Status)));
+                    _security.EscapeCsvCell(r.Status),
+                    _security.EscapeCsvCell(r.Notes)));
             }
             return File(Encoding.UTF8.GetBytes(sb.ToString()), "text/csv; charset=utf-8", $"attendance_report_{DateTime.UtcNow:yyyyMMdd}.csv");
         }
@@ -160,14 +161,13 @@ public class ReportsController : ControllerBase
         if (auth.IsDepartmentManager && !auth.IsSuperAdmin && !auth.IsHrManager && auth.EmployeeDepartmentId.HasValue)
             query = query.Where(r => r.Employee.DepartmentId == auth.EmployeeDepartmentId.Value);
 
-        if (from.HasValue) query = query.Where(r => r.StartDate >= from.Value);
-        if (to.HasValue) query = query.Where(r => r.EndDate <= to.Value);
+        if (from.HasValue) query = query.Where(r => r.EndDate >= from.Value);
+        if (to.HasValue) query = query.Where(r => r.StartDate <= to.Value);
         if (departmentId.HasValue) query = query.Where(r => r.Employee.DepartmentId == departmentId.Value);
         if (!string.IsNullOrWhiteSpace(status)) query = query.Where(r => r.Status.ToLower() == status.Trim().ToLower());
 
         var rows = await query
             .OrderByDescending(r => r.CreatedAt)
-            .Take(500)
             .Select(r => new
             {
                 r.Id,
@@ -178,6 +178,7 @@ public class ReportsController : ControllerBase
                 StartDate = r.StartDate.ToString("yyyy-MM-dd"),
                 EndDate = r.EndDate.ToString("yyyy-MM-dd"),
                 r.TotalDays,
+                Reason = r.Reason,
                 r.Status,
                 ReviewedBy = r.ApprovedByUser != null ? r.ApprovedByUser.Username : ""
             })
@@ -186,7 +187,7 @@ public class ReportsController : ControllerBase
         if (string.Equals(format, "csv", StringComparison.OrdinalIgnoreCase))
         {
             var sb = new StringBuilder();
-            sb.AppendLine("Id,EmployeeCode,EmployeeName,Department,LeaveType,StartDate,EndDate,TotalDays,Status,ReviewedBy");
+            sb.AppendLine("Id,EmployeeCode,EmployeeName,Department,LeaveType,StartDate,EndDate,TotalDays,Reason,Status,ReviewedBy");
             foreach (var r in rows)
             {
                 sb.AppendLine(string.Join(",",
@@ -198,6 +199,7 @@ public class ReportsController : ControllerBase
                     _security.EscapeCsvCell(r.StartDate),
                     _security.EscapeCsvCell(r.EndDate),
                     _security.EscapeCsvCell(r.TotalDays),
+                    _security.EscapeCsvCell(r.Reason),
                     _security.EscapeCsvCell(r.Status),
                     _security.EscapeCsvCell(r.ReviewedBy)));
             }

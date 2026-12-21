@@ -93,6 +93,7 @@ async function clearExistingSession(reason = 'back_forward') {
         try {
             await fetch(`${API_BASE_URL}/auth/logout`, {
                 method: 'POST',
+                credentials: 'include',
                 headers: {
                     'Content-Type': 'application/json',
                     'Authorization': `Bearer ${existingToken}`
@@ -468,6 +469,7 @@ registerForm?.addEventListener('submit', async (event) => {
     try {
         const response = await fetch(`${API_BASE_URL}/auth/register`, {
             method: 'POST',
+            credentials: 'include',
             headers: {
                 'Content-Type': 'application/json',
                 'Accept': 'application/json'
@@ -554,6 +556,7 @@ loginForm?.addEventListener('submit', async (event) => {
     try {
         const response = await fetch(`${API_BASE_URL}/auth/login`, {
             method: 'POST',
+            credentials: 'include',
             headers: {
                 'Content-Type': 'application/json',
                 'Accept': 'application/json'

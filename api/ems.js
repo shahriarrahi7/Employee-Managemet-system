@@ -548,7 +548,7 @@ module.exports = async (req, res) => {
 
         if (sub === 'my' && req.method === 'GET') {
             const list = auth.employeeId
-                ? store.attendance.filter(a => a.employeeId === auth.employeeId).slice(0, 60)
+                ? store.attendance.filter(a => a.employeeId === auth.employeeId)
                 : [];
             return res.status(200).json(list);
         }
@@ -722,6 +722,39 @@ module.exports = async (req, res) => {
                 const bal = store.leaveBalances.find(b => b.employeeId === reqObj.employeeId && b.leaveTypeId === reqObj.leaveTypeId && b.year === yr);
                 if (bal) bal.usedDays += reqObj.totalDays;
                 reqObj.status = 'Approved';
+                // Sync approved leave days into Attendance as OnLeave
+                const lt = store.leaveTypes.find(t => t.id === reqObj.leaveTypeId);
+                const noteText = `${lt ? lt.name : 'Leave'}: ${reqObj.reason}`.slice(0, 250);
+                const start = new Date(`${reqObj.startDate}T00:00:00Z`);
+                const end = new Date(`${reqObj.endDate}T00:00:00Z`);
+                const days = [];
+                let hasWeekdays = false;
+                for (let d = new Date(start); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
+                    const iso = d.toISOString().slice(0, 10);
+                    const dow = d.getUTCDay();
+                    if (dow !== 0 && dow !== 6) hasWeekdays = true;
+                    days.push({ iso, dow });
+                }
+                for (const { iso, dow } of days) {
+                    if (hasWeekdays && (dow === 0 || dow === 6)) continue;
+                    const existing = store.attendance.find(a => a.employeeId === reqObj.employeeId && a.workDate === iso);
+                    if (!existing) {
+                        store.attendance.unshift({
+                            id: store.nextAttendanceId++,
+                            employeeId: reqObj.employeeId,
+                            workDate: iso,
+                            checkInTime: null,
+                            checkOutTime: null,
+                            workMinutes: null,
+                            status: 'OnLeave',
+                            notes: noteText,
+                            createdAt: new Date().toISOString()
+                        });
+                    } else if (!existing.checkInTime) {
+                        existing.status = 'OnLeave';
+                        existing.notes = noteText;
+                    }
+                }
             } else {
                 reqObj.status = 'Rejected';
             }
@@ -732,7 +765,9 @@ module.exports = async (req, res) => {
         }
 
         if (req.method === 'GET' && !id) {
-            if (!auth.hasPermission('ApproveLeave')) return res.status(403).json({ message: 'Forbidden.' });
+            if (!auth.hasPermission('ApproveLeave') && !auth.hasPermission('ViewAttendance') && !auth.hasPermission('ViewReports')) {
+                return res.status(403).json({ message: 'Forbidden.' });
+            }
             let list = store.leaveRequests.slice();
             if (deptScoped) {
                 const empIds = new Set(store.employees.filter(e => e.departmentId === auth.employeeDepartmentId).map(e => e.id));
@@ -745,6 +780,7 @@ module.exports = async (req, res) => {
                 return {
                     ...r,
                     employeeName: emp ? emp.fullName : 'Employee',
+                    employeeCode: emp ? emp.employeeCode : '—',
                     departmentName: dept ? dept.name : '—',
                     leaveTypeName: lt ? lt.name : 'Leave'
                 };
@@ -789,8 +825,10 @@ module.exports = async (req, res) => {
 
         if (sub === 'attendance') {
             let list = store.attendance.slice();
+            const statusFilter = String(req.query?.status || '').trim().toLowerCase();
             if (from) list = list.filter(a => a.workDate >= from);
             if (to) list = list.filter(a => a.workDate <= to);
+            if (statusFilter) list = list.filter(a => String(a.status || '').toLowerCase() === statusFilter);
             const rows = list.map(a => {
                 const emp = store.employees.find(e => e.id === a.employeeId);
                 const dept = emp ? store.departments.find(d => d.id === emp.departmentId) : null;
@@ -802,21 +840,24 @@ module.exports = async (req, res) => {
                     CheckIn: a.checkInTime || '',
                     CheckOut: a.checkOutTime || '',
                     WorkMinutes: a.workMinutes || 0,
-                    Status: a.status
+                    Status: a.status,
+                    Notes: a.notes || ''
                 };
             }).filter(r => {
                 if (!deptId) return true;
                 const d = store.departments.find(x => x.id === deptId);
                 return d && r.Department === d.name;
             });
-            if (fmt === 'csv') return sendCsv(`attendance_report_${todayStr}.csv`, ['WorkDate', 'EmployeeCode', 'EmployeeName', 'Department', 'CheckIn', 'CheckOut', 'WorkMinutes', 'Status'], rows);
+            if (fmt === 'csv') return sendCsv(`attendance_report_${todayStr}.csv`, ['WorkDate', 'EmployeeCode', 'EmployeeName', 'Department', 'CheckIn', 'CheckOut', 'WorkMinutes', 'Status', 'Notes'], rows);
             return res.status(200).json({ report: 'Attendance', generatedAt: new Date().toISOString(), count: rows.length, rows });
         }
 
         if (sub === 'leaves') {
             let list = store.leaveRequests.slice();
-            if (from) list = list.filter(r => r.startDate >= from);
-            if (to) list = list.filter(r => r.endDate <= to);
+            const statusFilter = String(req.query?.status || '').trim().toLowerCase();
+            if (from) list = list.filter(r => r.endDate >= from);
+            if (to) list = list.filter(r => r.startDate <= to);
+            if (statusFilter) list = list.filter(r => String(r.status || '').toLowerCase() === statusFilter);
             const rows = list.map(r => {
                 const emp = store.employees.find(e => e.id === r.employeeId);
                 const dept = emp ? store.departments.find(d => d.id === emp.departmentId) : null;
@@ -827,14 +868,15 @@ module.exports = async (req, res) => {
                     Department: dept ? dept.name : '',
                     LeaveType: lt ? lt.name : '',
                     StartDate: r.startDate, EndDate: r.endDate,
-                    Days: r.totalDays, Status: r.status, ApprovedBy: r.approvedBy || ''
+                    TotalDays: r.totalDays, Reason: r.reason || '',
+                    Status: r.status, ReviewedBy: r.approvedBy || ''
                 };
             }).filter(r => {
                 if (!deptId) return true;
                 const d = store.departments.find(x => x.id === deptId);
                 return d && r.Department === d.name;
             });
-            if (fmt === 'csv') return sendCsv(`leaves_report_${todayStr}.csv`, ['EmployeeCode', 'EmployeeName', 'Department', 'LeaveType', 'StartDate', 'EndDate', 'Days', 'Status', 'ApprovedBy'], rows);
+            if (fmt === 'csv') return sendCsv(`leaves_report_${todayStr}.csv`, ['EmployeeCode', 'EmployeeName', 'Department', 'LeaveType', 'StartDate', 'EndDate', 'TotalDays', 'Reason', 'Status', 'ReviewedBy'], rows);
             return res.status(200).json({ report: 'Leaves', generatedAt: new Date().toISOString(), count: rows.length, rows });
         }
 

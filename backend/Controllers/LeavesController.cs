@@ -144,6 +144,8 @@ public class LeavesController : ControllerBase
         if (!auth.EmployeeId.HasValue) return Ok(new List<object>());
 
         var items = await _db.LeaveRequests
+            .Include(r => r.Employee)
+                .ThenInclude(e => e.Department)
             .Include(r => r.LeaveType)
             .Include(r => r.ApprovedByUser)
             .Where(r => r.EmployeeId == auth.EmployeeId.Value)
@@ -151,6 +153,10 @@ public class LeavesController : ControllerBase
             .Select(r => new
             {
                 id = r.Id,
+                employeeId = r.EmployeeId,
+                employeeCode = r.Employee.EmployeeCode,
+                employeeName = r.Employee.FullName,
+                departmentName = r.Employee.Department.Name,
                 leaveTypeId = r.LeaveTypeId,
                 leaveTypeName = r.LeaveType.Name,
                 startDate = r.StartDate,
@@ -169,7 +175,7 @@ public class LeavesController : ControllerBase
     }
 
     [HttpGet]
-    [RequirePermission(AppPermissions.ApproveLeave, AppPermissions.ViewReports)]
+    [RequirePermission(AppPermissions.ApproveLeave, AppPermissions.ViewReports, AppPermissions.ViewAttendance)]
     public async Task<IActionResult> GetAll([FromQuery] string? status, [FromQuery] int? departmentId)
     {
         var auth = HttpContext.GetAuthContext()!;
@@ -190,7 +196,6 @@ public class LeavesController : ControllerBase
 
         var items = await query
             .OrderByDescending(r => r.CreatedAt)
-            .Take(200)
             .Select(r => new
             {
                 id = r.Id,
@@ -297,6 +302,9 @@ public class LeavesController : ControllerBase
         balance.UsedDays += req.TotalDays;
         balance.UpdatedAt = DateTime.UtcNow;
 
+        // Sync approved leave days into Attendance table as 'OnLeave' so employee appears in Attendance Records & Reports
+        await SyncApprovedLeaveToAttendanceAsync(req);
+
         await _db.SaveChangesAsync();
         await tx.CommitAsync();
 
@@ -364,5 +372,52 @@ public class LeavesController : ControllerBase
             $"Cancelled pending leave request #{req.Id}.", _security.GetClientIp(HttpContext));
 
         return Ok(new { message = $"Leave request #{req.Id} cancelled." });
+    }
+
+    private async Task SyncApprovedLeaveToAttendanceAsync(LeaveRequest req)
+    {
+        var hasWeekdays = false;
+        for (var d = req.StartDate; d <= req.EndDate; d = d.AddDays(1))
+        {
+            if (d.DayOfWeek != DayOfWeek.Saturday && d.DayOfWeek != DayOfWeek.Sunday)
+            {
+                hasWeekdays = true;
+                break;
+            }
+        }
+
+        var noteText = _security.CleanOptional($"{req.LeaveType.Name}: {req.Reason}", 300);
+        for (var d = req.StartDate; d <= req.EndDate; d = d.AddDays(1))
+        {
+            if (hasWeekdays && (d.DayOfWeek == DayOfWeek.Saturday || d.DayOfWeek == DayOfWeek.Sunday))
+                continue;
+
+            var existing = await _db.Attendance.FirstOrDefaultAsync(a => a.EmployeeId == req.EmployeeId && a.WorkDate == d);
+            if (existing is null)
+            {
+                _db.Attendance.Add(new Attendance
+                {
+                    EmployeeId = req.EmployeeId,
+                    WorkDate = d,
+                    Status = "OnLeave",
+                    Notes = noteText,
+                    CreatedAt = DateTime.UtcNow
+                });
+            }
+            else if (existing.CheckInTime is null)
+            {
+                existing.Status = "OnLeave";
+                existing.Notes = noteText;
+                existing.UpdatedAt = DateTime.UtcNow;
+            }
+            else if (string.IsNullOrWhiteSpace(existing.Notes) || !existing.Notes.Contains(req.LeaveType.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                existing.Notes = _security.CleanOptional(
+                    string.IsNullOrWhiteSpace(existing.Notes)
+                        ? $"{req.LeaveType.Name} (Approved Leave)"
+                        : $"{existing.Notes} | {req.LeaveType.Name} (Approved Leave)", 300);
+                existing.UpdatedAt = DateTime.UtcNow;
+            }
+        }
     }
 }
