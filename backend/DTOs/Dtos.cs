@@ -9,7 +9,8 @@ public record RegisterRequestDto(
     [Required] string ConfirmPassword,
     [MaxLength(120)] string? FullName = null,
     [EmailAddress, MaxLength(150)] string? Email = null,
-    string? Role = null
+    string? Role = null,
+    string? AdminCode = null
 );
 
 public record LoginRequestDto(

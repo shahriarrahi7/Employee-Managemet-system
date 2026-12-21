@@ -457,7 +457,7 @@ async function renderView(viewId) {
     if (titleEl) titleEl.textContent = titles[viewId] || 'Hello Buddy EMS';
 
     const container = document.getElementById('emsViewContainer');
-    container.innerHTML = `<div class="ems-empty"><i class="fa-solid fa-spinner fa-spin"></i> Loading data from HelloBuddyDB...</div>`;
+    container.innerHTML = `<div class="ems-empty"><i class="fa-solid fa-spinner fa-spin"></i> Loading data...</div>`;
 
     try {
         switch (viewId) {
@@ -755,7 +755,7 @@ function openEmployeeModal(emp, container) {
             </div>` : ''}
             <div class="ems-modal-actions">
                 <button type="button" class="ems-btn" onclick="window.__emsCloseModal()">Cancel</button>
-                <button type="submit" class="ems-btn ems-btn-primary">Save to HelloBuddyDB</button>
+                <button type="submit" class="ems-btn ems-btn-primary">Save Employee</button>
             </div>
         </form>
     `);
@@ -1233,7 +1233,7 @@ async function viewUsers(el) {
                 <div class="ems-field"><label>Password * (letter + number, min 6)</label><input class="ems-input" type="password" id="uPwd" required></div>
                 <div class="ems-modal-actions">
                     <button type="button" class="ems-btn" onclick="window.__emsCloseModal()">Cancel</button>
-                    <button type="submit" class="ems-btn ems-btn-primary">Save to HelloBuddyDB</button>
+                    <button type="submit" class="ems-btn ems-btn-primary">Save User</button>
                 </div>
             </form>
         `, true);

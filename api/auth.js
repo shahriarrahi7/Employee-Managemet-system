@@ -1,6 +1,6 @@
 // Consolidated Vercel Serverless Function: /api/auth/*
-// Keeps total serverless functions <= 3 (well within Vercel Hobby 12-function limit).
 const {
+    SYSTEM_ROLES,
     MAX_FAILED_ATTEMPTS,
     LOCKOUT_MS,
     SESSION_MS,
@@ -9,17 +9,21 @@ const {
     verifyPassword,
     generateToken,
     hashToken,
-    normalizeRole,
     isValidEmail,
     cleanOptional,
+    validatePasswordPolicy,
+    validateNewUser,
+    generateNextEmployeeCode,
+    ensureLeaveBalancesForEmployee,
     getStore,
+    getUserRolesAndPermissions,
     writeAudit,
     setSecurityHeaders,
     getClientIp,
     extractToken,
     authenticate,
     toSafeUser,
-    validateNewUser
+    toSafeAuthUser
 } = require('./_store');
 
 module.exports = async (req, res) => {
@@ -34,27 +38,44 @@ module.exports = async (req, res) => {
     // POST /api/auth/register
     if (route === 'register') {
         if (req.method !== 'POST') return res.status(405).json({ message: 'Method Not Allowed' });
-        const { username, password, confirmPassword, role, fullName, email } = req.body || {};
+        const { username, password, confirmPassword, role, fullName, email, adminCode } = req.body || {};
         const validationError = validateNewUser(username, password, confirmPassword, email);
         if (validationError) return res.status(400).json({ message: validationError });
 
         const trimmed = String(username).trim();
+        const cleanEmail = cleanOptional(email, 150);
         if (store.users.some(u => u.username.toLowerCase() === trimmed.toLowerCase())) {
-            return res.status(409).json({ message: 'This username or email is already registered.' });
+            return res.status(409).json({ message: 'This username is already registered.' });
+        }
+        if (cleanEmail && store.users.some(u => u.email && u.email.toLowerCase() === cleanEmail.toLowerCase())) {
+            return res.status(409).json({ message: 'This email address is already registered.' });
         }
 
-        const registeredRole = normalizeRole(role);
+        const requestedRole = String(role || '').trim().toLowerCase();
+        const isAdminAccount = requestedRole === 'admin' || requestedRole === 'super admin' || requestedRole === 'superadmin';
+
+        // Optional environment gate: if ADMIN_REGISTRATION_CODE is set in Vercel, enforce it
+        const requiredCode = process.env.ADMIN_REGISTRATION_CODE || '';
+        if (isAdminAccount && requiredCode && String(adminCode || '').trim() !== requiredCode) {
+            return res.status(403).json({ message: 'A valid admin registration code is required to create an Admin account.' });
+        }
+
+        const targetRoleName = isAdminAccount ? SYSTEM_ROLES.SUPER_ADMIN : SYSTEM_ROLES.EMPLOYEE;
+        const roleObj = store.roles.find(r => r.name === targetRoleName);
+        if (!roleObj) return res.status(500).json({ message: `Role '${targetRoleName}' is not configured.` });
+
         const { hashBase64, saltBase64 } = hashPassword(password);
         const now = new Date().toISOString();
+        const resolvedName = cleanOptional(fullName, 120) || trimmed;
 
         const newUser = {
             id: store.nextUserId++,
             username: trimmed,
-            fullName: cleanOptional(fullName, 120),
-            email: cleanOptional(email, 150),
+            fullName: resolvedName,
+            email: cleanEmail,
             passwordHash: hashBase64,
             passwordSalt: saltBase64,
-            role: registeredRole,
+            roleIds: [roleObj.id],
             isActive: true,
             failedLoginAttempts: 0,
             lockoutUntil: null,
@@ -65,13 +86,44 @@ module.exports = async (req, res) => {
             updatedAt: null
         };
         store.users.unshift(newUser);
-        writeAudit(newUser.id, newUser.username, 'REGISTER', `Account registered with role '${registeredRole}'.`, ip);
+
+        // Auto-create linked employee record + leave balances
+        const prefCode = isAdminAccount ? 'ADMIN' : 'OPS';
+        const dept = store.departments.find(d => d.isActive && d.code === prefCode)
+                  || store.departments.find(d => d.isActive);
+        if (dept) {
+            const safeSlug = trimmed.toLowerCase().replace(/[^a-z0-9]/g, '') || 'user';
+            let empEmail = cleanEmail || `${safeSlug}.${newUser.id}@hellobuddy.local`;
+            if (store.employees.some(e => e.email.toLowerCase() === empEmail.toLowerCase())) {
+                empEmail = `${safeSlug}.${newUser.id}@hellobuddy.local`;
+            }
+            const emp = {
+                id: store.nextEmployeeId++,
+                employeeCode: generateNextEmployeeCode(store),
+                fullName: resolvedName,
+                email: empEmail,
+                phone: null,
+                address: null,
+                departmentId: dept.id,
+                designationId: null,
+                userId: newUser.id,
+                joiningDate: now.slice(0, 10),
+                employmentStatus: 'Active',
+                isActive: true,
+                createdAt: now,
+                updatedAt: null
+            };
+            store.employees.push(emp);
+            ensureLeaveBalancesForEmployee(store, emp.id, new Date().getUTCFullYear());
+        }
+
+        writeAudit(newUser.id, newUser.username, 'REGISTER', `Public account registered with ${targetRoleName} role.`, ip, 'User', newUser.id);
 
         return res.status(201).json({
-            message: `Registration successful as ${registeredRole.toUpperCase()}! Welcome to Hello Buddy.`,
+            message: `Account created successfully as ${targetRoleName}! You can now sign in.`,
             id: newUser.id,
             username: newUser.username,
-            role: newUser.role,
+            role: targetRoleName,
             createdAt: newUser.createdAt
         });
     }
@@ -86,19 +138,22 @@ module.exports = async (req, res) => {
 
         const trimmed = String(username).trim();
         const userAgent = cleanOptional(req.headers['user-agent'], 255);
-        const user = store.users.find(u => u.username.toLowerCase() === trimmed.toLowerCase());
+        const user = store.users.find(u =>
+            u.username.toLowerCase() === trimmed.toLowerCase() ||
+            (u.email && u.email.toLowerCase() === trimmed.toLowerCase())
+        );
 
         if (!user) {
-            writeAudit(null, trimmed, 'LOGIN_FAILED', 'Unknown username attempted login.', ip);
+            writeAudit(null, trimmed, 'LOGIN_FAILED', 'Unknown username attempted login.', ip, 'User');
             return res.status(401).json({ message: 'Invalid username or password.' });
         }
         if (!user.isActive) {
-            writeAudit(user.id, user.username, 'LOGIN_BLOCKED', 'Disabled account attempted login.', ip);
+            writeAudit(user.id, user.username, 'LOGIN_BLOCKED', 'Disabled account attempted login.', ip, 'User', user.id);
             return res.status(403).json({ message: 'Your account has been disabled. Please contact an administrator.' });
         }
         if (user.lockoutUntil && new Date(user.lockoutUntil).getTime() > Date.now()) {
             const minsLeft = Math.max(1, Math.ceil((new Date(user.lockoutUntil).getTime() - Date.now()) / 60000));
-            writeAudit(user.id, user.username, 'LOGIN_BLOCKED', `Locked account attempted login (${minsLeft} min remaining).`, ip);
+            writeAudit(user.id, user.username, 'LOGIN_BLOCKED', `Locked account attempted login (${minsLeft} min remaining).`, ip, 'User', user.id);
             return res.status(423).json({
                 message: `Account temporarily locked due to multiple failed attempts. Try again in ${minsLeft} minute(s).`
             });
@@ -107,11 +162,11 @@ module.exports = async (req, res) => {
             user.failedLoginAttempts = (user.failedLoginAttempts || 0) + 1;
             if (user.failedLoginAttempts >= MAX_FAILED_ATTEMPTS) {
                 user.lockoutUntil = new Date(Date.now() + LOCKOUT_MS).toISOString();
-                writeAudit(user.id, user.username, 'ACCOUNT_LOCKED', `Account locked after ${user.failedLoginAttempts} failed attempts.`, ip);
+                writeAudit(user.id, user.username, 'ACCOUNT_LOCKED', `Account locked after ${user.failedLoginAttempts} failed attempts.`, ip, 'User', user.id);
                 return res.status(423).json({ message: 'Too many failed attempts. Account locked for 15 minutes.' });
             }
             const remaining = MAX_FAILED_ATTEMPTS - user.failedLoginAttempts;
-            writeAudit(user.id, user.username, 'LOGIN_FAILED', `Invalid password (${remaining} attempt(s) left).`, ip);
+            writeAudit(user.id, user.username, 'LOGIN_FAILED', `Invalid password (${remaining} attempt(s) left).`, ip, 'User', user.id);
             return res.status(401).json({
                 message: `Invalid username or password. ${remaining} attempt(s) remaining before temporary lockout.`
             });
@@ -126,7 +181,7 @@ module.exports = async (req, res) => {
         user.lastLoginAt = nowIso;
 
         const sessionId = store.nextSessionId++;
-        const rawToken = generateToken(user, sessionId, expiresAt);
+        const rawToken = generateToken(store, user, sessionId, expiresAt);
         store.sessions.push({
             id: sessionId,
             userId: user.id,
@@ -139,16 +194,18 @@ module.exports = async (req, res) => {
             isRevoked: false
         });
 
-        const role = normalizeRole(user.role);
-        writeAudit(user.id, user.username, 'LOGIN_SUCCESS', `Authenticated as '${role}'.`, ip);
+        const rbac = getUserRolesAndPermissions(store, user);
+        writeAudit(user.id, user.username, 'LOGIN_SUCCESS', `Authenticated as '${rbac.role}'.`, ip, 'User', user.id);
 
         return res.status(200).json({
             message: 'Login successful! Welcome back.',
             token: rawToken,
             expiresAt,
             username: user.username,
-            role,
-            user: toSafeUser(user)
+            role: rbac.role,
+            roles: rbac.roles,
+            dashboard: rbac.dashboard,
+            user: toSafeUser(store, user)
         });
     }
 
@@ -166,7 +223,7 @@ module.exports = async (req, res) => {
             const user = store.users.find(u => u.id === session.userId);
             const reason = String((req.body && req.body.reason) || 'logout').toLowerCase();
             const action = reason === 'back_forward' ? 'SESSION_REVOKED' : reason === 'timeout' ? 'SESSION_TIMEOUT' : 'LOGOUT';
-            writeAudit(session.userId, user?.username, action, `Session ended (${reason}).`, ip);
+            writeAudit(session.userId, user?.username, action, `Session ended (${reason}).`, ip, 'Session', session.id);
         }
         return res.status(200).json({ message: 'Logged out and session revoked.' });
     }
@@ -174,11 +231,11 @@ module.exports = async (req, res) => {
     // POST /api/auth/forgot-password
     if (route === 'forgot-password') {
         if (req.method !== 'POST') return res.status(405).json({ message: 'Method Not Allowed' });
-        const { username } = req.body || {};
-        if (!username || !String(username).trim()) {
+        const identifier = String((req.body && (req.body.usernameOrEmail || req.body.username)) || '').trim();
+        if (!identifier) {
             return res.status(400).json({ message: 'Please enter your username or email.' });
         }
-        writeAudit(null, String(username).trim(), 'PASSWORD_RESET_REQUESTED', 'Password reset requested from login page.', ip);
+        writeAudit(null, identifier, 'PASSWORD_RESET_REQUESTED', 'Password reset requested from login page.', ip, 'User');
         return res.status(200).json({
             message: 'If an account matches that username or email, your reset request has been logged for administrator review.'
         });
@@ -195,11 +252,11 @@ module.exports = async (req, res) => {
         if (req.method !== 'GET') return res.status(405).json({ message: 'Method Not Allowed' });
         const now = Date.now();
         const activeSessionsCount = store.sessions.filter(
-            s => s.userId === auth.user.id && !s.isRevoked && new Date(s.expiresAt).getTime() > now
+            s => s.userId === auth.userId && !s.isRevoked && new Date(s.expiresAt).getTime() > now
         ).length;
 
         return res.status(200).json({
-            user: toSafeUser(auth.user),
+            user: toSafeAuthUser(store, auth),
             session: {
                 id: auth.session.id,
                 createdAt: auth.session.createdAt,
@@ -212,57 +269,67 @@ module.exports = async (req, res) => {
     // POST /api/auth/change-password
     if (route === 'change-password') {
         if (req.method !== 'POST') return res.status(405).json({ message: 'Method Not Allowed' });
+        const user = store.users.find(u => u.id === auth.userId);
+        if (!user) return res.status(404).json({ message: 'User account not found in active memory container. Please sign in again.' });
+
         const { currentPassword, newPassword, confirmPassword } = req.body || {};
         if (!currentPassword) return res.status(400).json({ message: 'Current password is required.' });
-        if (!newPassword || String(newPassword).length < 6) return res.status(400).json({ message: 'New password must be at least 6 characters long.' });
+        const pwdErr = validatePasswordPolicy(newPassword);
+        if (pwdErr) return res.status(400).json({ message: pwdErr });
         if (newPassword !== confirmPassword) return res.status(400).json({ message: 'New passwords do not match.' });
         if (currentPassword === newPassword) return res.status(400).json({ message: 'New password must be different from your current password.' });
 
-        if (!verifyPassword(currentPassword, auth.user.passwordHash, auth.user.passwordSalt)) {
-            writeAudit(auth.user.id, auth.user.username, 'PASSWORD_CHANGE_FAILED', 'Incorrect current password.', ip);
+        if (!verifyPassword(currentPassword, user.passwordHash, user.passwordSalt)) {
+            writeAudit(user.id, user.username, 'PASSWORD_CHANGE_FAILED', 'Incorrect current password.', ip, 'User', user.id);
             return res.status(400).json({ message: 'Current password is incorrect.' });
         }
 
         const { hashBase64, saltBase64 } = hashPassword(newPassword);
-        auth.user.passwordHash = hashBase64;
-        auth.user.passwordSalt = saltBase64;
-        auth.user.updatedAt = new Date().toISOString();
+        user.passwordHash = hashBase64;
+        user.passwordSalt = saltBase64;
+        user.updatedAt = new Date().toISOString();
 
         let revoked = 0;
         store.sessions.forEach(s => {
-            if (s.userId === auth.user.id && s.id !== auth.session.id && !s.isRevoked) {
+            if (s.userId === user.id && s.id !== auth.session.id && !s.isRevoked) {
                 s.isRevoked = true;
                 revoked++;
             }
         });
 
-        writeAudit(auth.user.id, auth.user.username, 'PASSWORD_CHANGED', `Password updated via PBKDF2 SHA-256. Revoked ${revoked} other session(s).`, ip);
+        writeAudit(user.id, user.username, 'PASSWORD_CHANGED', `Password updated via PBKDF2 SHA-256. Revoked ${revoked} other session(s).`, ip, 'User', user.id);
         return res.status(200).json({ message: 'Password updated successfully!', revokedOtherSessions: revoked });
     }
 
     // PATCH /api/auth/preferences
     if (route === 'preferences') {
         if (req.method !== 'PATCH') return res.status(405).json({ message: 'Method Not Allowed' });
+        const user = store.users.find(u => u.id === auth.userId);
+        if (!user) return res.status(404).json({ message: 'User account not found in active memory container.' });
+
         const { fullName, email, loginAlertsEnabled, twoFactorEnabled } = req.body || {};
-        const nextEmail = email === undefined ? auth.user.email : cleanOptional(email, 150);
+        const nextEmail = email === undefined ? user.email : cleanOptional(email, 150);
         if (nextEmail && !isValidEmail(nextEmail)) {
             return res.status(400).json({ message: 'Please enter a valid email address.' });
         }
-        if (fullName !== undefined) auth.user.fullName = cleanOptional(fullName, 120);
-        if (email !== undefined) auth.user.email = nextEmail;
-        if (typeof loginAlertsEnabled === 'boolean') auth.user.loginAlertsEnabled = loginAlertsEnabled;
-        if (typeof twoFactorEnabled === 'boolean') auth.user.twoFactorEnabled = twoFactorEnabled;
-        auth.user.updatedAt = new Date().toISOString();
+        if (fullName !== undefined) user.fullName = cleanOptional(fullName, 120);
+        if (email !== undefined) user.email = nextEmail;
+        if (typeof loginAlertsEnabled === 'boolean') user.loginAlertsEnabled = loginAlertsEnabled;
+        if (typeof twoFactorEnabled === 'boolean') user.twoFactorEnabled = twoFactorEnabled;
+        user.updatedAt = new Date().toISOString();
 
-        writeAudit(auth.user.id, auth.user.username, 'PREFERENCES_UPDATED',
-            `Updated profile/preferences (LoginAlerts=${auth.user.loginAlertsEnabled}, 2FA=${auth.user.twoFactorEnabled}).`, ip);
+        const emp = store.employees.find(e => e.userId === user.id);
+        if (emp && fullName !== undefined && user.fullName) emp.fullName = user.fullName;
+
+        writeAudit(user.id, user.username, 'PREFERENCES_UPDATED',
+            `Updated profile/preferences (LoginAlerts=${user.loginAlertsEnabled}, 2FA=${user.twoFactorEnabled}).`, ip, 'User', user.id);
 
         return res.status(200).json({
             message: 'Profile & preferences saved.',
-            fullName: auth.user.fullName,
-            email: auth.user.email,
-            loginAlertsEnabled: auth.user.loginAlertsEnabled,
-            twoFactorEnabled: auth.user.twoFactorEnabled
+            fullName: user.fullName,
+            email: user.email,
+            loginAlertsEnabled: user.loginAlertsEnabled,
+            twoFactorEnabled: user.twoFactorEnabled
         });
     }
 
@@ -270,8 +337,8 @@ module.exports = async (req, res) => {
     if (route === 'activity') {
         if (req.method !== 'GET') return res.status(405).json({ message: 'Method Not Allowed' });
         const logs = store.auditLogs
-            .filter(l => l.userId === auth.user.id || (l.username && l.username.toLowerCase() === auth.user.username.toLowerCase()))
-            .slice(0, 15);
+            .filter(l => l.userId === auth.userId || (l.username && l.username.toLowerCase() === auth.username.toLowerCase()))
+            .slice(0, 20);
         return res.status(200).json(logs);
     }
 
@@ -280,7 +347,7 @@ module.exports = async (req, res) => {
         const now = Date.now();
         if (req.method === 'GET') {
             const list = store.sessions
-                .filter(s => s.userId === auth.user.id && !s.isRevoked && new Date(s.expiresAt).getTime() > now)
+                .filter(s => s.userId === auth.userId && !s.isRevoked && new Date(s.expiresAt).getTime() > now)
                 .map(s => ({
                     id: s.id,
                     isCurrent: s.id === auth.session.id,
@@ -293,10 +360,11 @@ module.exports = async (req, res) => {
             return res.status(200).json(list);
         }
         if (req.method === 'DELETE') {
-            const session = store.sessions.find(s => s.id === id && s.userId === auth.user.id);
+            const session = store.sessions.find(s => s.id === id && s.userId === auth.userId);
             if (!session) return res.status(404).json({ message: 'Session not found.' });
             session.isRevoked = true;
-            writeAudit(auth.user.id, auth.user.username, 'SESSION_REVOKED', `User revoked session #${id}.`, ip);
+            store.revokedHashes.add(session.tokenHash);
+            writeAudit(auth.userId, auth.username, 'SESSION_REVOKED', `User revoked session #${id}.`, ip, 'Session', id);
             return res.status(200).json({ message: 'Session revoked successfully.', revokedCurrent: id === auth.session.id });
         }
         return res.status(405).json({ message: 'Method Not Allowed' });

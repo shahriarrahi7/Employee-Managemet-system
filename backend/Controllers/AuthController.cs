@@ -60,6 +60,15 @@ public class AuthController : ControllerBase
         var requestedRole = (dto.Role ?? string.Empty).Trim();
         var isAdminAccount = requestedRole.Equals("admin", StringComparison.OrdinalIgnoreCase)
                              || requestedRole.Equals(SystemRoles.SuperAdmin, StringComparison.OrdinalIgnoreCase);
+
+        // Optional config gate: set Security:AdminRegistrationCode to restrict public Admin sign-ups in production
+        var requiredAdminCode = _config.GetValue<string>("Security:AdminRegistrationCode");
+        if (isAdminAccount && !string.IsNullOrWhiteSpace(requiredAdminCode) &&
+            !string.Equals(dto.AdminCode?.Trim(), requiredAdminCode, StringComparison.Ordinal))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { message = "A valid admin registration code is required to create an Admin account." });
+        }
+
         var targetRoleName = isAdminAccount ? SystemRoles.SuperAdmin : SystemRoles.Employee;
 
         var ip = _security.GetClientIp(HttpContext);

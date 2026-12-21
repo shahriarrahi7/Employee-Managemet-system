@@ -500,7 +500,7 @@ registerForm?.addEventListener('submit', async (event) => {
                 flipToLogin();
                 showMessage(
                     'login',
-                    `Account "${username}" saved to HelloBuddyDB as ${savedRole}. Enter your password to log in.`,
+                    `Account "${username}" registered as ${savedRole}. Enter your password to log in.`,
                     'success'
                 );
             }, 900);
