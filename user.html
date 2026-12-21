@@ -4,6 +4,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+    <meta http-equiv="Pragma" content="no-cache">
+    <meta http-equiv="Expires" content="0">
+
     <title>Member Hub | Hello Buddy</title>
 
     <!-- Google Fonts -->
@@ -20,7 +24,9 @@
         href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
 </head>
 
-<body class="dashboard-body user-body">
+<body class="dashboard-body user-body auth-checking">
+
+    <div class="toast-container" id="toastContainer" aria-live="polite"></div>
 
     <div class="dashboard-container">
 
@@ -28,16 +34,15 @@
         <header class="dashboard-nav">
             <div class="nav-brand">
                 <i class="fa-solid fa-handshake-angle" style="color: #6ee7b7;"></i>
-                <span>Hello Buddy <small style="font-size: 11px; opacity: 0.8; letter-spacing: 1px; text-transform: uppercase;">Member Portal</small></span>
+                <span>Hello Buddy <small class="nav-subtitle">Member Portal</small></span>
             </div>
 
             <div class="nav-user">
-                <!-- Role Badge -->
-                <span class="role-badge user-badge">
+                <span class="role-badge user-badge" id="userNavRoleBadge">
                     <i class="fa-solid fa-user-check"></i> Member
                 </span>
 
-                <!-- Switch to Admin View (displayed dynamically via JS if user is admin) -->
+                <!-- Switch to Admin View (shown dynamically for admin accounts) -->
                 <a href="admin.html" id="navAdminSwitch" class="switch-view-btn admin-glow-btn" style="display: none;" title="Switch to Admin Command Center">
                     <i class="fa-solid fa-crown"></i>
                     <span>Admin Panel</span>
@@ -45,7 +50,7 @@
 
                 <span id="navUsername" class="nav-username">Member</span>
 
-                <button id="logoutBtn" class="logout-btn" title="Sign out of your account">
+                <button type="button" id="logoutBtn" class="logout-btn" title="Sign out of your account">
                     <i class="fa-solid fa-right-from-bracket"></i>
                     <span>Logout</span>
                 </button>
@@ -61,9 +66,9 @@
                     <i class="fa-solid fa-user-check"></i>
                 </div>
                 <div class="greeting-text">
-                    <h1>Hello User, <span id="userGreetingName">Member</span>! 👋</h1>
+                    <h1>Hello, <span id="userGreetingName">Member</span>!</h1>
                     <p class="greeting-subtitle">
-                        Welcome to your personal account hub. View your digital member passport, manage security credentials, and review activity.
+                        Personal Account Hub &bull; Manage your profile, password, preferences, and active sessions.
                     </p>
                 </div>
             </div>
@@ -75,7 +80,7 @@
                         <div class="chip-graphic"></div>
                         <span class="card-title-text">Hello Buddy &bull; Member Pass</span>
                     </div>
-                    <i class="fa-solid fa-wifi contactless-icon" title="NFC / Digital ID"></i>
+                    <i class="fa-solid fa-wifi contactless-icon" title="Digital ID"></i>
                 </div>
 
                 <div class="card-middle-row">
@@ -85,67 +90,78 @@
 
                 <div class="card-bottom-row">
                     <div>
-                        <span style="opacity: 0.7; font-size: 11px; display: block;">TIER STATUS</span>
-                        <strong style="color: #e0f2fe; font-size: 13px;">Standard Member</strong>
+                        <span class="card-meta-label">ACCESS TIER</span>
+                        <strong id="cardTierLabel" class="card-meta-value">Standard Member</strong>
                     </div>
                     <div>
-                        <span style="opacity: 0.7; font-size: 11px; display: block;">EXPIRES</span>
-                        <strong style="color: #e0f2fe; font-size: 13px;">12/2028</strong>
+                        <span class="card-meta-label">MEMBER SINCE</span>
+                        <strong id="cardMemberSince" class="card-meta-value">--</strong>
                     </div>
                     <span class="card-valid-badge">
-                        <i class="fa-solid fa-circle-check"></i> Verified
+                        <i class="fa-solid fa-circle-check"></i> Verified Session
                     </span>
                 </div>
             </div>
 
-            <!-- 2-Column Split: Personal Info + Security Settings -->
+            <!-- 2-Column Split: Profile + Security -->
             <div class="user-split-layout">
 
-                <!-- Left Column: Account Information -->
+                <!-- Left Column: Profile & Preferences -->
                 <div class="user-panel-box">
                     <h3>
                         <i class="fa-solid fa-address-card" style="color: #93c5fd;"></i>
                         Account Profile
                     </h3>
 
-                    <div class="info-list" style="grid-template-columns: 1fr; gap: 10px;">
+                    <div class="info-list info-list-single">
                         <div class="info-item">
-                            <span class="info-label"><i class="fa-solid fa-user"></i> Username:</span>
+                            <span class="info-label"><i class="fa-solid fa-user"></i> Username</span>
                             <strong id="infoUsername" class="info-value">Loading...</strong>
                         </div>
                         <div class="info-item">
-                            <span class="info-label"><i class="fa-solid fa-id-badge"></i> Access Level:</span>
-                            <strong id="infoRole" class="info-value">Standard User</strong>
+                            <span class="info-label"><i class="fa-solid fa-id-badge"></i> Access Level</span>
+                            <strong id="infoRole" class="info-value">Standard Member</strong>
                         </div>
                         <div class="info-item">
-                            <span class="info-label"><i class="fa-solid fa-database"></i> Database:</span>
-                            <span class="info-value">MSSQL UserAuthDB</span>
-                        </div>
-                        <div class="info-item">
-                            <span class="info-label"><i class="fa-solid fa-clock"></i> Login Time:</span>
-                            <span id="infoLoginTime" class="info-value">Today</span>
+                            <span class="info-label"><i class="fa-solid fa-clock"></i> Last Login</span>
+                            <span id="infoLoginTime" class="info-value">--</span>
                         </div>
                     </div>
 
-                    <!-- Notification Preferences -->
+                    <form id="userProfileForm" class="profile-edit-form" novalidate>
+                        <div class="modal-field">
+                            <label for="profileFullName">Full Name</label>
+                            <input type="text" id="profileFullName" class="user-input-field" placeholder="Your full name">
+                        </div>
+                        <div class="modal-field">
+                            <label for="profileEmail">Email Address</label>
+                            <input type="email" id="profileEmail" class="user-input-field" placeholder="you@example.com">
+                        </div>
+                        <div id="profileMsg" class="message-banner" role="alert"></div>
+                        <button type="submit" class="action-btn action-btn-primary" id="saveProfileBtn" style="width: 100%; justify-content: center; padding: 10px;">
+                            <i class="fa-solid fa-floppy-disk"></i> Save Profile
+                        </button>
+                    </form>
+
+                    <!-- Persisted Notification & Security Preferences -->
                     <div style="margin-top: 20px;">
-                        <h4 style="font-size: 14px; font-weight: 600; margin-bottom: 12px; color: rgba(255,255,255,0.9);">
-                            <i class="fa-solid fa-bell"></i> Preferences
+                        <h4 class="prefs-heading">
+                            <i class="fa-solid fa-sliders"></i> Security Preferences
                         </h4>
                         <div class="setting-item">
                             <div class="setting-desc">
                                 <strong>Login Email Alerts</strong>
-                                <span>Get notified when you log in from new devices</span>
+                                <span>Track sign-in notifications on new devices</span>
                             </div>
                             <label class="switch-toggle">
-                                <input type="checkbox" checked id="prefLoginAlerts">
+                                <input type="checkbox" id="prefLoginAlerts">
                                 <span class="slider-round"></span>
                             </label>
                         </div>
                         <div class="setting-item">
                             <div class="setting-desc">
                                 <strong>Two-Factor Auth (2FA)</strong>
-                                <span>Require verification code upon sign in</span>
+                                <span>Saved preference for extra account verification</span>
                             </div>
                             <label class="switch-toggle">
                                 <input type="checkbox" id="pref2FA">
@@ -159,74 +175,91 @@
                 <div class="user-panel-box">
                     <h3>
                         <i class="fa-solid fa-shield-halved" style="color: #6ee7b7;"></i>
-                        Security &amp; Password
+                        Change Password
                     </h3>
+                    <p class="panel-helper">
+                        Verifies your current password against the database hash and signs out other active devices.
+                    </p>
 
-                    <form id="userPasswordForm" class="password-change-form">
-                        <label style="font-size: 12.5px; color: rgba(255,255,255,0.8);">Current Password</label>
-                        <input type="password" id="userCurrentPwd" class="user-input-field" placeholder="Enter current password" required>
+                    <form id="userPasswordForm" class="password-change-form" novalidate>
+                        <div class="modal-field">
+                            <label for="userCurrentPwd">Current Password</label>
+                            <div class="pwd-input-wrap">
+                                <input type="password" id="userCurrentPwd" class="user-input-field" placeholder="Enter current password" required>
+                                <button type="button" class="pwd-eye-btn" data-toggle-input="userCurrentPwd" aria-label="Toggle password">
+                                    <i class="fa-solid fa-eye"></i>
+                                </button>
+                            </div>
+                        </div>
 
-                        <label style="font-size: 12.5px; color: rgba(255,255,255,0.8);">New Password (min 6 chars)</label>
-                        <input type="password" id="userNewPwd" class="user-input-field" placeholder="Enter new secure password" required minlength="6">
+                        <div class="modal-field">
+                            <label for="userNewPwd">New Password (min 6 chars)</label>
+                            <div class="pwd-input-wrap">
+                                <input type="password" id="userNewPwd" class="user-input-field" placeholder="Enter new secure password" required minlength="6">
+                                <button type="button" class="pwd-eye-btn" data-toggle-input="userNewPwd" aria-label="Toggle password">
+                                    <i class="fa-solid fa-eye"></i>
+                                </button>
+                            </div>
+                            <div class="strength-meter modal-strength">
+                                <div class="strength-bar-track">
+                                    <div class="strength-bar-fill" id="userPwdStrengthBar"></div>
+                                </div>
+                                <span class="strength-label" id="userPwdStrengthLabel">Enter password</span>
+                            </div>
+                        </div>
 
-                        <label style="font-size: 12.5px; color: rgba(255,255,255,0.8);">Confirm New Password</label>
-                        <input type="password" id="userConfirmPwd" class="user-input-field" placeholder="Re-enter new password" required>
+                        <div class="modal-field">
+                            <label for="userConfirmPwd">Confirm New Password</label>
+                            <div class="pwd-input-wrap">
+                                <input type="password" id="userConfirmPwd" class="user-input-field" placeholder="Re-enter new password" required>
+                                <button type="button" class="pwd-eye-btn" data-toggle-input="userConfirmPwd" aria-label="Toggle password">
+                                    <i class="fa-solid fa-eye"></i>
+                                </button>
+                            </div>
+                        </div>
 
-                        <div id="pwdChangeMsg" class="message-banner" style="display: none; font-size: 12.5px; padding: 8px;"></div>
+                        <div id="pwdChangeMsg" class="message-banner" role="alert"></div>
 
                         <button type="submit" class="save-pwd-btn" id="btnSavePassword">
-                            <i class="fa-solid fa-floppy-disk"></i> Update Password
+                            <i class="fa-solid fa-key"></i> Update Password
                         </button>
                     </form>
                 </div>
 
             </div>
 
-            <!-- Personal Activity Timeline -->
+            <!-- Active Sessions Panel -->
+            <section class="user-panel-box" style="margin-bottom: 24px;">
+                <div class="panel-header-row">
+                    <h3>
+                        <i class="fa-solid fa-laptop-code" style="color: #38bdf8;"></i>
+                        Active Sessions
+                    </h3>
+                    <button type="button" class="action-btn" id="refreshSessionsBtn">
+                        <i class="fa-solid fa-arrows-rotate"></i> Refresh
+                    </button>
+                </div>
+                <div id="activeSessionsList" class="sessions-list">
+                    <div class="table-loading">Loading active sessions...</div>
+                </div>
+            </section>
+
+            <!-- Real Personal Activity Timeline -->
             <section class="user-panel-box">
                 <h3>
                     <i class="fa-solid fa-timeline" style="color: #d8b4fe;"></i>
                     Recent Account Activity
                 </h3>
-
-                <div class="activity-timeline">
-                    <div class="timeline-item">
-                        <div class="timeline-icon icon-green">
-                            <i class="fa-solid fa-right-to-bracket"></i>
-                        </div>
-                        <div class="timeline-content">
-                            <div class="timeline-title">Successful Authentication Session</div>
-                            <div class="timeline-meta" id="timelineLoginDate">Today &bull; Browser Session Verified via SQL Server PBKDF2</div>
-                        </div>
-                    </div>
-
-                    <div class="timeline-item">
-                        <div class="timeline-icon icon-blue">
-                            <i class="fa-solid fa-shield-check"></i>
-                        </div>
-                        <div class="timeline-content">
-                            <div class="timeline-title">Account Security Audit Passed</div>
-                            <div class="timeline-meta">100,000 Rounds SHA-256 Encryption Validated</div>
-                        </div>
-                    </div>
-
-                    <div class="timeline-item">
-                        <div class="timeline-icon icon-purple">
-                            <i class="fa-solid fa-user-plus"></i>
-                        </div>
-                        <div class="timeline-content">
-                            <div class="timeline-title">Hello Buddy Profile Active</div>
-                            <div class="timeline-meta">Full Member Access Granted</div>
-                        </div>
-                    </div>
+                <div class="activity-timeline" id="userActivityTimeline">
+                    <div class="table-loading">Loading account activity...</div>
                 </div>
             </section>
 
             <!-- Bottom Actions -->
             <div class="dashboard-footer" style="margin-top: 24px;">
-                <button id="bottomLogoutBtn" class="logout-btn secondary-logout">
+                <button type="button" id="bottomLogoutBtn" class="logout-btn secondary-logout">
                     <i class="fa-solid fa-right-from-bracket"></i>
-                    Logout from Member Account
+                    Logout from Account
                 </button>
             </div>
 
@@ -234,7 +267,39 @@
 
     </div>
 
-    <!-- Dashboard JavaScript -->
+    <!-- MODAL: Logout Confirm -->
+    <div class="modal-backdrop" id="logoutModal" role="dialog" aria-modal="true" aria-labelledby="logoutModalTitle" hidden>
+        <div class="modal-card">
+            <div class="modal-header">
+                <h2 id="logoutModalTitle"><i class="fa-solid fa-right-from-bracket"></i> Sign Out</h2>
+                <button type="button" class="modal-close" data-close="logoutModal" aria-label="Close modal">&times;</button>
+            </div>
+            <p class="modal-desc">
+                Your session token will be immediately revoked on the server. Do you want to sign out now?
+            </p>
+            <div class="modal-actions">
+                <button type="button" class="modal-btn-secondary" data-close="logoutModal">Stay Signed In</button>
+                <button type="button" class="modal-btn-danger" id="confirmLogoutBtn">Sign Out</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL: Inactivity Timeout Warning -->
+    <div class="modal-backdrop" id="timeoutModal" role="dialog" aria-modal="true" aria-labelledby="timeoutModalTitle" hidden>
+        <div class="modal-card">
+            <div class="modal-header">
+                <h2 id="timeoutModalTitle"><i class="fa-solid fa-clock" style="color: #fbbf24;"></i> Session Expiring</h2>
+            </div>
+            <p class="modal-desc">
+                You have been inactive. For your security, you will be automatically signed out in <strong id="timeoutCountdown">60</strong> seconds.
+            </p>
+            <div class="modal-actions">
+                <button type="button" class="modal-btn-secondary" id="timeoutLogoutNowBtn">Sign Out Now</button>
+                <button type="button" class="action-btn action-btn-primary modal-submit-btn" id="stayLoggedInBtn">Stay Signed In</button>
+            </div>
+        </div>
+    </div>
+
     <script src="dashboard.js"></script>
 
 </body>

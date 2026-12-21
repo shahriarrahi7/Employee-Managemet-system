@@ -1,54 +1,46 @@
 /**
  * =========================================================================
- * 3D Flip Login & Registration Portal
- * Connected to ASP.NET Core Web API & SQL Server Backend
+ * Hello Buddy — 3D Flip Login & Registration Portal
+ * Secure server-backed authentication (ASP.NET Core + MSSQL / Vercel API)
+ * Zero fake localStorage user storage — all saves go straight to the DB.
  * =========================================================================
  */
 
-// ==========================================
-// 1. BACKEND API CONFIGURATION (ASP.NET Core & MSSQL)
-// ==========================================
-// Smart routing:
-// - On localhost/127.0.0.1 (e.g., Live Server port 5500, or port 5000): routes to local ASP.NET Core & SQL Server on port 5000
-// - On Vercel / Cloud: routes to serverless /api
 const isLocalhost = window.location.hostname === 'localhost' ||
                     window.location.hostname === '127.0.0.1' ||
                     window.location.protocol === 'file:';
 
-const API_CONFIG = {
-    baseUrl: isLocalhost
-        ? 'http://localhost:5000/api'
-        : `${window.location.origin}/api`,
-    endpoints: {
-        login: '/auth/login',       // Endpoint for authentication
-        register: '/auth/register'  // Endpoint for user registration
-    },
-    // Seamless fallback for static hosting
-    fallbackToDemoWhenOffline: true
+const API_BASE_URL = isLocalhost
+    ? 'http://localhost:5000/api'
+    : `${window.location.origin}/api`;
+
+const SESSION_KEYS = {
+    token: 'hb_session_token',
+    user: 'hb_session_user',
+    expiresAt: 'hb_session_expires',
+    internalNav: 'hb_internal_nav'
 };
-
+const REMEMBER_USER_KEY = 'hb_remembered_user';
 
 // ==========================================
-// 2. DOM ELEMENT REFERENCES
+// 1. DOM REFERENCES
 // ==========================================
-// Flip Container & Links
 const cardInner = document.getElementById('cardInner');
 const showRegisterLink = document.getElementById('showRegister');
 const showLoginLink = document.getElementById('showLogin');
 
-// Login Form Elements
 const loginForm = document.getElementById('loginForm');
 const usernameInput = document.getElementById('username');
 const passwordInput = document.getElementById('password');
 const rememberInput = document.getElementById('remember');
 const loginButton = document.getElementById('loginButton');
-const loginRoleSelect = document.getElementById('loginRole');
 const togglePassword = document.getElementById('togglePassword');
 const loginMessage = document.getElementById('loginMessage');
 
-// Registration Form Elements
 const registerForm = document.getElementById('registerForm');
+const newFullNameInput = document.getElementById('new-fullname');
 const newUsernameInput = document.getElementById('new-username');
+const newEmailInput = document.getElementById('new-email');
 const newPasswordInput = document.getElementById('new-password');
 const confirmPasswordInput = document.getElementById('confirm-password');
 const roleSelect = document.getElementById('role');
@@ -56,447 +48,532 @@ const registerButton = document.getElementById('registerButton');
 const toggleNewPassword = document.getElementById('toggleNewPassword');
 const toggleConfirmPassword = document.getElementById('toggleConfirmPassword');
 const registerMessage = document.getElementById('registerMessage');
+const strengthBar = document.getElementById('registerStrengthBar');
+const strengthLabel = document.getElementById('registerStrengthLabel');
+const confirmMatchHint = document.getElementById('confirmMatchHint');
 
+const apiStatusPill = document.getElementById('apiStatusPill');
+const apiStatusText = document.getElementById('apiStatusText');
+
+const forgotPasswordLink = document.getElementById('forgotPasswordLink');
+const forgotModal = document.getElementById('forgotModal');
+const closeForgotModal = document.getElementById('closeForgotModal');
+const cancelForgotModal = document.getElementById('cancelForgotModal');
+const forgotForm = document.getElementById('forgotForm');
+const forgotUsername = document.getElementById('forgotUsername');
+const forgotMessage = document.getElementById('forgotMessage');
+const submitForgotBtn = document.getElementById('submitForgotBtn');
+
+const googleLoginBtn = document.getElementById('googleLoginBtn');
+const infoModal = document.getElementById('infoModal');
+const closeInfoModal = document.getElementById('closeInfoModal');
+const okInfoModal = document.getElementById('okInfoModal');
 
 // ==========================================
-// 3. 3D FLIP ANIMATION CONTROLS
+// 2. SECURITY: REVOKE ANY ACTIVE SESSION ON LOGIN PAGE
+// Returning to index.html (via Back button or direct nav)
+// immediately revokes any existing session on the server
+// so hitting Forward cannot re-enter a dashboard.
 // ==========================================
+async function clearExistingSession(reason = 'back_forward') {
+    const existingToken = sessionStorage.getItem(SESSION_KEYS.token) || localStorage.getItem('authToken');
 
-/**
- * Smoothly flips card to show Registration form on the back side
- */
+    // Wipe all session & legacy auth keys immediately
+    Object.values(SESSION_KEYS).forEach(k => sessionStorage.removeItem(k));
+    localStorage.removeItem('currentUser');
+    localStorage.removeItem('authToken');
+    localStorage.removeItem('helloBuddyUsers');
+
+    if (existingToken) {
+        try {
+            await fetch(`${API_BASE_URL}/auth/logout`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${existingToken}`
+                },
+                body: JSON.stringify({ reason }),
+                keepalive: true
+            });
+        } catch {
+            // Best-effort revocation if backend is offline
+        }
+        return true;
+    }
+    return false;
+}
+
+function showRedirectReason() {
+    const params = new URLSearchParams(window.location.search);
+    const reason = params.get('reason');
+    if (!reason) return;
+
+    const messages = {
+        back_forward: { text: 'For your security, you were signed out when navigating back or forward. Please log in again.', type: 'warning' },
+        timeout: { text: 'Your session expired due to inactivity. Please log in again.', type: 'warning' },
+        expired: { text: 'Your session is no longer valid. Please sign in again.', type: 'warning' },
+        logout: { text: 'You have been signed out safely.', type: 'success' },
+        unauthorized: { text: 'Please sign in to access that page.', type: 'error' },
+        forbidden: { text: 'Administrator privileges are required to view that page.', type: 'error' }
+    };
+
+    const entry = messages[reason];
+    if (entry) {
+        showMessage('login', entry.text, entry.type);
+    }
+
+    // Clean URL without adding a new history entry
+    if (window.history && window.history.replaceState) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+    }
+}
+
+async function handleLoginPageInit(fromBfcache = false) {
+    const hadSession = await clearExistingSession('back_forward');
+    if (passwordInput) passwordInput.value = '';
+    if (newPasswordInput) newPasswordInput.value = '';
+    if (confirmPasswordInput) confirmPasswordInput.value = '';
+
+    // Restore remembered username ONLY (never password or session)
+    const remembered = localStorage.getItem(REMEMBER_USER_KEY);
+    if (remembered && usernameInput) {
+        usernameInput.value = remembered;
+        if (rememberInput) rememberInput.checked = true;
+    }
+
+    if (hadSession || fromBfcache) {
+        showMessage('login', 'For your security, your previous session was closed. Please sign in again.', 'warning');
+    } else {
+        showRedirectReason();
+    }
+
+    checkBackendHealth();
+}
+
+window.addEventListener('DOMContentLoaded', () => handleLoginPageInit(false));
+window.addEventListener('pageshow', (event) => {
+    if (event.persisted) {
+        handleLoginPageInit(true);
+    }
+});
+
+// ==========================================
+// 3. LIVE DATABASE / API HEALTH CHECK
+// ==========================================
+async function checkBackendHealth() {
+    if (!apiStatusPill || !apiStatusText) return;
+    apiStatusPill.className = 'api-status-pill status-checking';
+    apiStatusText.textContent = 'Checking database...';
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/health`, { cache: 'no-store' });
+        const data = await res.json().catch(() => null);
+
+        if (res.ok && data) {
+            apiStatusPill.className = 'api-status-pill status-connected';
+            if (data.mode === 'mssql') {
+                apiStatusText.textContent = `SQL Server Connected (${data.database || 'UserAuthDB'}) • ${data.registeredUsersCount ?? 0} users`;
+            } else {
+                apiStatusText.textContent = `Cloud API Active • ${data.registeredUsersCount ?? 0} users`;
+            }
+        } else {
+            apiStatusPill.className = 'api-status-pill status-offline';
+            apiStatusText.textContent = (data && data.message) ? 'Database Disconnected' : 'API Error';
+        }
+    } catch {
+        apiStatusPill.className = 'api-status-pill status-offline';
+        apiStatusText.textContent = isLocalhost
+            ? 'API Offline — run start-backend.bat'
+            : 'API Unreachable';
+    }
+}
+
+// ==========================================
+// 4. 3D FLIP ANIMATION CONTROLS
+// ==========================================
 function flipToRegister() {
     clearMessage('login');
     clearMessage('register');
-
-    if (cardInner) {
-        cardInner.classList.add('is-flipped');
-    }
-
-    // Auto-focus username field after rotation completes
-    if (newUsernameInput) {
-        setTimeout(() => newUsernameInput.focus(), 400);
-    }
+    cardInner?.classList.add('is-flipped');
+    setTimeout(() => (newFullNameInput || newUsernameInput)?.focus(), 420);
 }
 
-/**
- * Smoothly flips card back to show Login form on the front side
- */
 function flipToLogin() {
     clearMessage('login');
     clearMessage('register');
-
-    if (cardInner) {
-        cardInner.classList.remove('is-flipped');
-    }
-
-    // Auto-focus username field after rotation completes
-    if (usernameInput) {
-        setTimeout(() => usernameInput.focus(), 400);
-    }
+    cardInner?.classList.remove('is-flipped');
+    setTimeout(() => usernameInput?.focus(), 420);
 }
 
-// Backwards-compatible helper
-function toggleLoginForm(formId) {
-    if (formId === 'register-form' || formId === 'registerCard') {
-        flipToRegister();
-    } else {
-        flipToLogin();
-    }
-}
+showRegisterLink?.addEventListener('click', (e) => {
+    e.preventDefault();
+    flipToRegister();
+});
 
-// Attach Flip Event Listeners (no page reloads)
-if (showRegisterLink) {
-    showRegisterLink.addEventListener('click', function (event) {
-        event.preventDefault();
-        flipToRegister();
-    });
-}
-
-if (showLoginLink) {
-    showLoginLink.addEventListener('click', function (event) {
-        event.preventDefault();
-        flipToLogin();
-    });
-}
-
+showLoginLink?.addEventListener('click', (e) => {
+    e.preventDefault();
+    flipToLogin();
+});
 
 // ==========================================
-// 4. PASSWORD SHOW / HIDE FUNCTIONALITY
+// 5. PASSWORD TOGGLE & STRENGTH METER
 // ==========================================
-
-/**
- * Attaches eye toggle behavior to an input field
- */
-function setupPasswordToggle(toggleElement, inputElement) {
-    if (!toggleElement || !inputElement) return;
-
-    toggleElement.addEventListener('click', function () {
-        if (inputElement.type === 'password') {
-            inputElement.type = 'text';
-            toggleElement.classList.remove('fa-eye');
-            toggleElement.classList.add('fa-eye-slash');
-        } else {
-            inputElement.type = 'password';
-            toggleElement.classList.remove('fa-eye-slash');
-            toggleElement.classList.add('fa-eye');
+function setupPasswordToggle(toggleEl, inputEl) {
+    if (!toggleEl || !inputEl) return;
+    const toggle = () => {
+        const isPwd = inputEl.type === 'password';
+        inputEl.type = isPwd ? 'text' : 'password';
+        toggleEl.classList.toggle('fa-eye', !isPwd);
+        toggleEl.classList.toggle('fa-eye-slash', isPwd);
+    };
+    toggleEl.addEventListener('click', toggle);
+    toggleEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            toggle();
         }
     });
 }
 
-// Initialize toggles for all password fields
 setupPasswordToggle(togglePassword, passwordInput);
 setupPasswordToggle(toggleNewPassword, newPasswordInput);
 setupPasswordToggle(toggleConfirmPassword, confirmPasswordInput);
 
+function evaluatePasswordStrength(pwd) {
+    let score = 0;
+    if (!pwd) return { score: 0, label: 'Enter password', color: 'transparent', width: '0%' };
+    if (pwd.length >= 6) score++;
+    if (pwd.length >= 10) score++;
+    if (/[A-Z]/.test(pwd) && /[a-z]/.test(pwd)) score++;
+    if (/\d/.test(pwd)) score++;
+    if (/[^A-Za-z0-9]/.test(pwd)) score++;
+
+    if (pwd.length < 6 || score <= 1) return { score: 1, label: 'Weak', color: '#ef4444', width: '25%' };
+    if (score === 2) return { score: 2, label: 'Fair', color: '#f59e0b', width: '50%' };
+    if (score === 3 || score === 4) return { score: 3, label: 'Good', color: '#3b82f6', width: '75%' };
+    return { score: 4, label: 'Strong', color: '#10b981', width: '100%' };
+}
+
+function updateConfirmMatchHint() {
+    if (!confirmMatchHint || !confirmPasswordInput || !newPasswordInput) return;
+    const pwd = newPasswordInput.value;
+    const conf = confirmPasswordInput.value;
+    if (!conf) {
+        confirmMatchHint.textContent = '';
+        confirmMatchHint.className = 'match-hint';
+        return;
+    }
+    if (pwd === conf) {
+        confirmMatchHint.textContent = 'Passwords match';
+        confirmMatchHint.className = 'match-hint match-ok';
+    } else {
+        confirmMatchHint.textContent = 'Passwords do not match';
+        confirmMatchHint.className = 'match-hint match-err';
+    }
+}
+
+newPasswordInput?.addEventListener('input', () => {
+    const res = evaluatePasswordStrength(newPasswordInput.value);
+    if (strengthBar) {
+        strengthBar.style.width = res.width;
+        strengthBar.style.backgroundColor = res.color;
+    }
+    if (strengthLabel) {
+        strengthLabel.textContent = res.label;
+        strengthLabel.style.color = res.score === 0 ? 'rgba(255,255,255,0.7)' : res.color;
+    }
+    updateConfirmMatchHint();
+});
+
+confirmPasswordInput?.addEventListener('input', updateConfirmMatchHint);
 
 // ==========================================
-// 5. NOTIFICATION & ERROR HANDLING HELPERS
+// 6. MESSAGES & MODALS
 // ==========================================
-
 function showMessage(target, text, type = 'error') {
-    const banner = target === 'login' ? loginMessage : registerMessage;
+    const banner = target === 'login' ? loginMessage
+        : target === 'register' ? registerMessage
+        : forgotMessage;
     if (!banner) return;
-
     banner.textContent = text;
     banner.className = `message-banner ${type}`;
     banner.style.display = 'block';
 }
 
 function clearMessage(target) {
-    const banner = target === 'login' ? loginMessage : registerMessage;
+    const banner = target === 'login' ? loginMessage
+        : target === 'register' ? registerMessage
+        : forgotMessage;
     if (!banner) return;
-
     banner.textContent = '';
     banner.className = 'message-banner';
     banner.style.display = 'none';
 }
 
-
-// ==========================================
-// 6. REGISTRATION FORM HANDLING & VALIDATION
-// ==========================================
-
-if (registerForm) {
-    registerForm.addEventListener('submit', async function (event) {
-        event.preventDefault();
-        clearMessage('register');
-
-        const username = newUsernameInput.value.trim();
-        const password = newPasswordInput.value;
-        const confirmPassword = confirmPasswordInput.value;
-        const role = roleSelect ? roleSelect.value : '';
-
-        // --- Field Validations ---
-        if (!username) {
-            showMessage('register', 'Please enter a username or email address.', 'error');
-            newUsernameInput.focus();
-            return;
-        }
-
-        if (username.length < 3) {
-            showMessage('register', 'Username must be at least 3 characters long.', 'error');
-            newUsernameInput.focus();
-            return;
-        }
-
-        if (!password) {
-            showMessage('register', 'Please enter a password.', 'error');
-            newPasswordInput.focus();
-            return;
-        }
-
-        if (password.length < 6) {
-            showMessage('register', 'Password must be at least 6 characters long.', 'error');
-            newPasswordInput.focus();
-            return;
-        }
-
-        if (!confirmPassword) {
-            showMessage('register', 'Please confirm your password.', 'error');
-            confirmPasswordInput.focus();
-            return;
-        }
-
-        // Validate matching passwords
-        if (password !== confirmPassword) {
-            showMessage('register', 'Passwords do not match. Please re-enter.', 'error');
-            confirmPasswordInput.focus();
-            return;
-        }
-
-        // Loading UI state
-        registerButton.disabled = true;
-        const originalButtonText = registerButton.textContent;
-        registerButton.textContent = 'Registering...';
-
-        // Role is STRICTLY what the user selected in the dropdown
-        const selectedRole = (role && role.trim().toLowerCase() === 'admin') ? 'admin' : 'user';
-
-        // Registration API Payload
-        const registrationData = {
-            username: username,
-            password: password,
-            confirmPassword: confirmPassword,
-            role: selectedRole
-        };
-
-        // Always save to browser's persistent store immediately with registered role and password
-        try {
-            const localUsers = JSON.parse(localStorage.getItem('helloBuddyUsers') || '{}');
-            localUsers[username.toLowerCase()] = {
-                username: username,
-                password: password,
-                role: selectedRole,
-                createdAt: new Date().toISOString()
-            };
-            localStorage.setItem('helloBuddyUsers', JSON.stringify(localUsers));
-        } catch (e) {
-            console.warn('Could not save user locally:', e);
-        }
-
-        try {
-            const endpointUrl = `${API_CONFIG.baseUrl}${API_CONFIG.endpoints.register}`;
-            const response = await fetch(endpointUrl, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Accept': 'application/json'
-                },
-                body: JSON.stringify(registrationData)
-            });
-
-            const data = await response.json().catch(() => null);
-
-            if (response.ok) {
-                showMessage('register', (data && data.message) || `Account registered as ${selectedRole.toUpperCase()}! Returning to login...`, 'success');
-
-                // Pre-fill username on login form, but ALWAYS require user to enter password
-                if (usernameInput) {
-                    usernameInput.value = username;
-                }
-                if (passwordInput) {
-                    passwordInput.value = '';
-                }
-
-                registerForm.reset();
-
-                // Smoothly flip back to the login form after a brief confirmation delay
-                setTimeout(() => {
-                    flipToLogin();
-                    showMessage('login', `Account created as ${selectedRole === 'admin' ? 'Administrator 👑' : 'Standard Member 👤'}! Please enter your password to sign in.`, 'success');
-                }, 1000);
-
-            } else {
-                let errorMsg = 'Registration failed. Please check your information.';
-                if (data) {
-                    if (data.message) {
-                        errorMsg = data.message;
-                    } else if (data.errors && typeof data.errors === 'object') {
-                        const firstKey = Object.keys(data.errors)[0];
-                        const errList = data.errors[firstKey];
-                        errorMsg = Array.isArray(errList) ? errList[0] : String(errList);
-                    } else if (data.title) {
-                        errorMsg = data.title;
-                    }
-                }
-                showMessage('register', errorMsg, 'error');
-            }
-
-        } catch (networkError) {
-            console.warn('Backend API connection note:', networkError);
-
-            if (API_CONFIG.fallbackToDemoWhenOffline) {
-                if (usernameInput) {
-                    usernameInput.value = username;
-                }
-                if (passwordInput) {
-                    passwordInput.value = '';
-                }
-
-                registerForm.reset();
-
-                setTimeout(() => {
-                    flipToLogin();
-                    showMessage('login', `Account created as ${selectedRole === 'admin' ? 'Administrator 👑' : 'Standard Member 👤'}! Please enter your password to sign in.`, 'success');
-                }, 1000);
-            } else {
-                showMessage('register', 'Unable to reach backend API at ' + API_CONFIG.baseUrl + '. Please check that your server is running.', 'error');
-            }
-
-        } finally {
-            registerButton.disabled = false;
-            registerButton.textContent = originalButtonText;
-        }
-    });
+function openModal(el) {
+    if (!el) return;
+    el.hidden = false;
+    document.body.classList.add('modal-open');
 }
 
+function closeModal(el) {
+    if (!el) return;
+    el.hidden = true;
+    document.body.classList.remove('modal-open');
+}
 
-// ==========================================
-// 7. LOGIN FORM HANDLING & VALIDATION
-// ==========================================
-
-// Preload standard default credentials into local storage if not already present
-function initLocalUsers() {
-    try {
-        const stored = localStorage.getItem('helloBuddyUsers');
-        if (!stored) {
-            const defaults = {
-                'admin': { username: 'admin', password: 'admin123', role: 'admin', createdAt: new Date().toISOString() },
-                'shahriar': { username: 'shahriar', password: 'shahriar123', role: 'admin', createdAt: new Date().toISOString() },
-                'john_member': { username: 'john_member', password: 'user123', role: 'user', createdAt: new Date().toISOString() }
-            };
-            localStorage.setItem('helloBuddyUsers', JSON.stringify(defaults));
-        }
-    } catch (e) {
-        console.warn('Could not initialize local users:', e);
+forgotPasswordLink?.addEventListener('click', (e) => {
+    e.preventDefault();
+    clearMessage('forgot');
+    if (forgotUsername && usernameInput?.value.trim()) {
+        forgotUsername.value = usernameInput.value.trim();
     }
-}
-initLocalUsers();
-
-// Always clear password field on page load so user must type it
-window.addEventListener('DOMContentLoaded', () => {
-    if (passwordInput) passwordInput.value = '';
-    if (newPasswordInput) newPasswordInput.value = '';
-    if (confirmPasswordInput) confirmPasswordInput.value = '';
+    openModal(forgotModal);
+    setTimeout(() => forgotUsername?.focus(), 50);
 });
 
-if (loginForm) {
-    loginForm.addEventListener('submit', async function (event) {
-        event.preventDefault();
-        clearMessage('login');
+[closeForgotModal, cancelForgotModal].forEach(btn =>
+    btn?.addEventListener('click', () => closeModal(forgotModal))
+);
 
-        const username = usernameInput.value.trim();
-        const password = passwordInput.value;
-        const rememberMe = rememberInput ? rememberInput.checked : false;
+googleLoginBtn?.addEventListener('click', () => openModal(infoModal));
+[closeInfoModal, okInfoModal].forEach(btn =>
+    btn?.addEventListener('click', () => closeModal(infoModal))
+);
 
-        // Check empty inputs
-        if (!username) {
-            showMessage('login', 'Please enter your username or email.', 'error');
-            usernameInput.focus();
-            return;
-        }
-
-        if (!password) {
-            showMessage('login', 'Please enter your password to log in.', 'error');
-            passwordInput.focus();
-            return;
-        }
-
-        // Loading UI state
-        loginButton.disabled = true;
-        const originalButtonText = loginButton.textContent;
-        loginButton.textContent = 'Logging in...';
-
-        // Prepare client-side registered users to sync with serverless backend
-        let localUsersList = [];
-        try {
-            const localUsersMap = JSON.parse(localStorage.getItem('helloBuddyUsers') || '{}');
-            localUsersList = Object.values(localUsersMap);
-        } catch (e) { }
-
-        // Login API Payload — includes client-registered users for zero-loss serverless cold starts
-        const loginData = {
-            username: username,
-            password: password,
-            rememberMe: rememberMe,
-            clientUsers: localUsersList
-        };
-
-        try {
-            const endpointUrl = `${API_CONFIG.baseUrl}${API_CONFIG.endpoints.login}`;
-            const response = await fetch(endpointUrl, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Accept': 'application/json'
-                },
-                body: JSON.stringify(loginData)
-            });
-
-            const data = await response.json().catch(() => null);
-
-            if (response.ok && data) {
-                // Role is STRICTLY returned by backend based on registered record
-                const definitiveRole = (data.role && data.role.toLowerCase() === 'admin') ? 'admin' : 'user';
-
-                // Save session in localStorage
-                const sessionData = {
-                    username: data.username || username,
-                    role: definitiveRole,
-                    loginTime: new Date().toISOString()
-                };
-                localStorage.setItem('currentUser', JSON.stringify(sessionData));
-
-                if (data.token) {
-                    localStorage.setItem('authToken', data.token);
-                }
-
-                showMessage('login', data.message || `Login successful! Redirecting to ${definitiveRole === 'admin' ? 'Admin Command Center' : 'User Portal'}...`, 'success');
-
-                // Redirect based on strictly registered role
-                setTimeout(() => {
-                    if (definitiveRole === 'admin') {
-                        window.location.href = 'admin.html';
-                    } else {
-                        window.location.href = 'user.html';
-                    }
-                }, 750);
-            } else {
-                // Wrong password or user not found
-                const errorMsg = (data && (data.message || data.title)) || 'Invalid username or password.';
-                showMessage('login', errorMsg, 'error');
-                passwordInput.focus();
-            }
-
-        } catch (networkError) {
-            console.warn('Backend API connection note, checking local store:', networkError);
-
-            if (API_CONFIG.fallbackToDemoWhenOffline) {
-                // Offline fallback: Strictly check local registered users and verify password
-                let localUsersMap = {};
-                try {
-                    localUsersMap = JSON.parse(localStorage.getItem('helloBuddyUsers') || '{}');
-                } catch (e) { }
-
-                const userRecord = localUsersMap[username.toLowerCase()];
-
-                if (!userRecord) {
-                    showMessage('login', 'Account not found. Please click "Create Account" to register first.', 'error');
-                    loginButton.disabled = false;
-                    loginButton.textContent = originalButtonText;
-                    return;
-                }
-
-                if (userRecord.password !== password) {
-                    showMessage('login', 'Incorrect password. Please enter the password you registered with.', 'error');
-                    passwordInput.focus();
-                    loginButton.disabled = false;
-                    loginButton.textContent = originalButtonText;
-                    return;
-                }
-
-                // Role strictly taken from the user's registration
-                const definitiveRole = (userRecord.role && userRecord.role.toLowerCase() === 'admin') ? 'admin' : 'user';
-
-                const sessionData = {
-                    username: userRecord.username || username,
-                    role: definitiveRole,
-                    loginTime: new Date().toISOString()
-                };
-                localStorage.setItem('currentUser', JSON.stringify(sessionData));
-
-                showMessage('login', `Login successful! Redirecting to ${definitiveRole === 'admin' ? 'Admin Command Center' : 'User Portal'}...`, 'success');
-                setTimeout(() => {
-                    window.location.href = definitiveRole === 'admin' ? 'admin.html' : 'user.html';
-                }, 750);
-            } else {
-                showMessage('login', 'Unable to reach backend API at ' + API_CONFIG.baseUrl + '. Ensure server is running.', 'error');
-            }
-
-        } finally {
-            loginButton.disabled = false;
-            loginButton.textContent = originalButtonText;
-        }
+[forgotModal, infoModal].forEach(backdrop => {
+    backdrop?.addEventListener('click', (e) => {
+        if (e.target === backdrop) closeModal(backdrop);
     });
-}
+});
+
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+        closeModal(forgotModal);
+        closeModal(infoModal);
+    }
+});
+
+forgotForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    clearMessage('forgot');
+    const id = forgotUsername?.value.trim();
+    if (!id) {
+        showMessage('forgot', 'Please enter your username or email.', 'error');
+        return;
+    }
+
+    submitForgotBtn.disabled = true;
+    const orig = submitForgotBtn.textContent;
+    submitForgotBtn.textContent = 'Submitting...';
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/auth/forgot-password`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: id })
+        });
+        const data = await res.json().catch(() => null);
+        if (res.ok) {
+            showMessage('forgot', data?.message || 'Reset request submitted.', 'success');
+            forgotForm.reset();
+        } else {
+            showMessage('forgot', data?.message || 'Could not submit request.', 'error');
+        }
+    } catch {
+        showMessage('forgot', 'Cannot reach backend API. Make sure the server is running.', 'error');
+    } finally {
+        submitForgotBtn.disabled = false;
+        submitForgotBtn.textContent = orig;
+    }
+});
+
+// ==========================================
+// 7. REGISTRATION FORM (REAL DATABASE SAVE ONLY)
+// ==========================================
+registerForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    clearMessage('register');
+
+    const fullName = newFullNameInput?.value.trim() || '';
+    const username = newUsernameInput.value.trim();
+    const email = newEmailInput?.value.trim() || '';
+    const password = newPasswordInput.value;
+    const confirmPassword = confirmPasswordInput.value;
+    const selectedRole = (roleSelect?.value || '').trim().toLowerCase() === 'admin' ? 'admin' : 'user';
+
+    if (!username || username.length < 3) {
+        showMessage('register', 'Username must be at least 3 characters long.', 'error');
+        newUsernameInput.focus();
+        return;
+    }
+
+    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+        showMessage('register', 'Please enter a valid email address.', 'error');
+        newEmailInput.focus();
+        return;
+    }
+
+    if (!password || password.length < 6) {
+        showMessage('register', 'Password must be at least 6 characters long.', 'error');
+        newPasswordInput.focus();
+        return;
+    }
+
+    if (password !== confirmPassword) {
+        showMessage('register', 'Passwords do not match. Please re-enter.', 'error');
+        confirmPasswordInput.focus();
+        return;
+    }
+
+    registerButton.disabled = true;
+    const originalHTML = registerButton.innerHTML;
+    registerButton.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving to database...';
+
+    try {
+        const response = await fetch(`${API_BASE_URL}/auth/register`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json'
+            },
+            body: JSON.stringify({
+                username,
+                fullName: fullName || null,
+                email: email || null,
+                password,
+                confirmPassword,
+                role: selectedRole
+            })
+        });
+
+        const data = await response.json().catch(() => null);
+
+        if (response.ok) {
+            if (usernameInput) usernameInput.value = username;
+            if (passwordInput) passwordInput.value = '';
+            registerForm.reset();
+            if (strengthBar) { strengthBar.style.width = '0%'; }
+            if (strengthLabel) { strengthLabel.textContent = 'Enter password'; strengthLabel.style.color = ''; }
+            updateConfirmMatchHint();
+
+            showMessage('register', data?.message || `Account saved as ${selectedRole.toUpperCase()}!`, 'success');
+            checkBackendHealth();
+
+            setTimeout(() => {
+                flipToLogin();
+                showMessage(
+                    'login',
+                    `Account "${username}" saved to database as ${selectedRole === 'admin' ? 'Administrator' : 'Standard Member'}. Enter your password to log in.`,
+                    'success'
+                );
+            }, 900);
+        } else {
+            const errorMsg = (data && (data.message || data.detail || data.title))
+                || 'Registration failed. Account was NOT saved.';
+            showMessage('register', errorMsg, 'error');
+        }
+    } catch {
+        showMessage(
+            'register',
+            isLocalhost
+                ? 'Database API is offline (http://localhost:5000). Account was NOT saved. Please start start-backend.bat and try again.'
+                : 'Unable to reach the server API. Account was NOT saved. Please try again.',
+            'error'
+        );
+        checkBackendHealth();
+    } finally {
+        registerButton.disabled = false;
+        registerButton.innerHTML = originalHTML;
+    }
+});
+
+// ==========================================
+// 8. LOGIN FORM (SERVER-VERIFIED TOKEN IN sessionStorage)
+// ==========================================
+loginForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    clearMessage('login');
+
+    const username = usernameInput.value.trim();
+    const password = passwordInput.value;
+    const rememberMe = Boolean(rememberInput?.checked);
+
+    if (!username) {
+        showMessage('login', 'Please enter your username.', 'error');
+        usernameInput.focus();
+        return;
+    }
+
+    if (!password) {
+        showMessage('login', 'Please enter your password.', 'error');
+        passwordInput.focus();
+        return;
+    }
+
+    loginButton.disabled = true;
+    const originalHTML = loginButton.innerHTML;
+    loginButton.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Verifying...';
+
+    try {
+        const response = await fetch(`${API_BASE_URL}/auth/login`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json'
+            },
+            body: JSON.stringify({ username, password, rememberMe })
+        });
+
+        const data = await response.json().catch(() => null);
+
+        if (response.ok && data && data.token) {
+            // Save ONLY username if "Remember username" is checked (never password/token)
+            if (rememberMe) {
+                localStorage.setItem(REMEMBER_USER_KEY, data.username || username);
+            } else {
+                localStorage.removeItem(REMEMBER_USER_KEY);
+            }
+
+            const role = (data.role || data.user?.role || 'user').toLowerCase() === 'admin' ? 'admin' : 'user';
+            const userPayload = data.user || {
+                username: data.username || username,
+                role,
+                lastLoginAt: new Date().toISOString()
+            };
+
+            // Store active session strictly in sessionStorage (cleared on tab close & Back/Forward)
+            sessionStorage.setItem(SESSION_KEYS.token, data.token);
+            sessionStorage.setItem(SESSION_KEYS.user, JSON.stringify(userPayload));
+            if (data.expiresAt) {
+                sessionStorage.setItem(SESSION_KEYS.expiresAt, data.expiresAt);
+            }
+            sessionStorage.setItem(SESSION_KEYS.internalNav, String(Date.now()));
+
+            showMessage('login', `Login successful! Redirecting to ${role === 'admin' ? 'Admin Console' : 'Member Portal'}...`, 'success');
+
+            setTimeout(() => {
+                // Use replace() so login page isn't kept behind the dashboard in history
+                window.location.replace(role === 'admin' ? 'admin.html' : 'user.html');
+            }, 500);
+        } else {
+            const errorMsg = (data && (data.message || data.detail || data.title))
+                || 'Invalid username or password.';
+            showMessage('login', errorMsg, 'error');
+            passwordInput.focus();
+            passwordInput.select();
+        }
+    } catch {
+        showMessage(
+            'login',
+            isLocalhost
+                ? 'Cannot reach backend API at http://localhost:5000. Please run start-backend.bat first.'
+                : 'Unable to reach the server API. Please try again shortly.',
+            'error'
+        );
+        checkBackendHealth();
+    } finally {
+        loginButton.disabled = false;
+        loginButton.innerHTML = originalHTML;
+    }
+});

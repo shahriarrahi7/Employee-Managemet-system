@@ -1,59 +1,61 @@
-// Vercel Serverless Function: Register
-let users = global.__HELLO_BUDDY_USERS || (global.__HELLO_BUDDY_USERS = [
-    { id: 1, username: 'shahriar', password: 'shahriar123', role: 'admin', createdAt: new Date().toISOString() },
-    { id: 2, username: 'admin', password: 'admin123', role: 'admin', createdAt: new Date().toISOString() },
-    { id: 3, username: 'john_member', password: 'user123', role: 'user', createdAt: new Date().toISOString() }
-]);
+const {
+    hashPassword,
+    normalizeRole,
+    cleanOptional,
+    getStore,
+    writeAudit,
+    setSecurityHeaders,
+    getClientIp,
+    validateNewUser
+} = require('../_store');
 
 module.exports = async (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    setSecurityHeaders(res, 'POST,OPTIONS');
     if (req.method === 'OPTIONS') return res.status(200).end();
+    if (req.method !== 'POST') return res.status(405).json({ message: 'Method Not Allowed' });
 
-    if (req.method !== 'POST') {
-        return res.status(405).json({ message: 'Method Not Allowed' });
+    const { username, password, confirmPassword, role, fullName, email } = req.body || {};
+    const validationError = validateNewUser(username, password, confirmPassword, email);
+    if (validationError) {
+        return res.status(400).json({ message: validationError });
     }
 
-    const { username, password, confirmPassword, role } = req.body || {};
-
-    if (!username || !username.trim()) {
-        return res.status(400).json({ message: 'Username or email is required.' });
-    }
-
-    if (username.trim().length < 3) {
-        return res.status(400).json({ message: 'Username must be at least 3 characters.' });
-    }
-
-    if (!password || password.length < 6) {
-        return res.status(400).json({ message: 'Password must be at least 6 characters.' });
-    }
-
-    if (password !== confirmPassword) {
-        return res.status(400).json({ message: 'Passwords do not match.' });
-    }
-
-    const trimmedUsername = username.trim();
-    const existing = users.find(u => u.username.toLowerCase() === trimmedUsername.toLowerCase());
+    const store = getStore();
+    const trimmed = String(username).trim();
+    const existing = store.users.find(u => u.username.toLowerCase() === trimmed.toLowerCase());
     if (existing) {
-        return res.status(400).json({ message: 'This username or email is already registered.' });
+        return res.status(409).json({ message: 'This username or email is already registered.' });
     }
 
-    // Role is explicitly determined by the registration choice!
-    const registeredRole = (role && role.trim().toLowerCase() === 'admin') ? 'admin' : 'user';
+    const registeredRole = normalizeRole(role);
+    const { hashBase64, saltBase64 } = hashPassword(password);
+    const now = new Date().toISOString();
 
     const newUser = {
-        id: users.length + 1,
-        username: trimmedUsername,
-        password: password,
+        id: store.nextUserId++,
+        username: trimmed,
+        fullName: cleanOptional(fullName, 120),
+        email: cleanOptional(email, 150),
+        passwordHash: hashBase64,
+        passwordSalt: saltBase64,
         role: registeredRole,
-        createdAt: new Date().toISOString()
+        isActive: true,
+        failedLoginAttempts: 0,
+        lockoutUntil: null,
+        lastLoginAt: null,
+        twoFactorEnabled: false,
+        loginAlertsEnabled: true,
+        createdAt: now,
+        updatedAt: null
     };
-    users.unshift(newUser);
+    store.users.unshift(newUser);
+    writeAudit(newUser.id, newUser.username, 'REGISTER', `Account registered with role '${registeredRole}'.`, getClientIp(req));
 
-    return res.status(200).json({
+    return res.status(201).json({
         message: `Registration successful as ${registeredRole.toUpperCase()}! Welcome to Hello Buddy.`,
+        id: newUser.id,
         username: newUser.username,
-        role: newUser.role
+        role: newUser.role,
+        createdAt: newUser.createdAt
     });
 };

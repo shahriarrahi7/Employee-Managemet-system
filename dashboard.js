@@ -1,15 +1,13 @@
 /**
- * ========================================================
- * DASHBOARD JAVASCRIPT (Admin & User Pages)
- * Session authentication guard, data loading, and actions
- * ========================================================
+ * =========================================================================
+ * Hello Buddy — Dashboard Controller (Admin Console & Member Hub)
+ * - Strict server-side Bearer token verification on every load
+ * - Browser Back/Forward (bfcache) auto-revocation & redirect
+ * - Inactivity auto-logout timer with countdown warning
+ * - Full Admin CRUD wired directly to SQL Server / Vercel API
+ * =========================================================================
  */
 
-// Smart API URL Detection:
-// If running locally (Live Server on port 5500, localhost on any port, or file://):
-// Point directly to ASP.NET Core & SQL Server backend at http://localhost:5000/api
-// If running on production (e.g. Vercel):
-// Point to the hosted origin API (/api)
 const isLocalEnv = window.location.hostname === 'localhost' ||
                    window.location.hostname === '127.0.0.1' ||
                    window.location.protocol === 'file:';
@@ -18,415 +16,1175 @@ const API_BASE_URL = isLocalEnv
     ? 'http://localhost:5000/api'
     : `${window.location.origin}/api`;
 
-// Detect whether currently on admin page or user page
+const SESSION_KEYS = {
+    token: 'hb_session_token',
+    user: 'hb_session_user',
+    expiresAt: 'hb_session_expires',
+    internalNav: 'hb_internal_nav'
+};
+
 const currentPath = window.location.pathname.toLowerCase();
-const isAdminPage = currentPath.endsWith('admin.html') || currentPath.endsWith('admin');
-const isUserPage = currentPath.endsWith('user.html') || currentPath.endsWith('user');
+const isAdminPage = currentPath.endsWith('admin.html') || currentPath.endsWith('/admin');
+const isUserPage = currentPath.endsWith('user.html') || currentPath.endsWith('/user');
+
+const IDLE_WARNING_MS = 14 * 60 * 1000; // 14 minutes idle -> warn
+const IDLE_LOGOUT_MS = 15 * 60 * 1000;  // 15 minutes idle -> auto-logout
+
+let currentUser = null;
+let allLoadedUsers = [];
+let currentFilter = 'all';
+let idleWarnTimer = null;
+let idleLogoutTimer = null;
+let countdownInterval = null;
+let isRevoking = false;
 
 // ==========================================
-// 1. SESSION GUARD & AUTHENTICATION CHECK
+// 1. HELPERS: TOKEN, API, TOAST, MODALS
 // ==========================================
-function getStoredUser() {
-    const raw = localStorage.getItem('currentUser');
-    if (!raw) return null;
-    try {
-        return JSON.parse(raw);
-    } catch (e) {
-        return null;
-    }
+function getToken() {
+    return sessionStorage.getItem(SESSION_KEYS.token);
 }
 
-const currentUser = getStoredUser();
-
-if (!currentUser) {
-    // If not logged in, redirect immediately to login page
-    window.location.href = 'index.html';
-} else {
-    const userRole = (currentUser.role || 'user').toLowerCase();
-
-    // Guard Admin page: Only users with 'admin' role allowed
-    if (isAdminPage && userRole !== 'admin') {
-        alert('Access denied: You must be an Administrator to access the Admin Console.');
-        window.location.href = 'user.html';
-    }
-
-    // Populate UI Greetings
-    const username = currentUser.username || 'Member';
-
-    const navUsername = document.getElementById('navUsername');
-    if (navUsername) navUsername.textContent = username;
-
-    const adminGreetingName = document.getElementById('adminGreetingName');
-    if (adminGreetingName) adminGreetingName.textContent = username;
-
-    const userGreetingName = document.getElementById('userGreetingName');
-    if (userGreetingName) userGreetingName.textContent = username;
-
-    const infoUsername = document.getElementById('infoUsername');
-    if (infoUsername) infoUsername.textContent = username;
-
-    const infoRole = document.getElementById('infoRole');
-    if (infoRole) infoRole.textContent = userRole === 'admin' ? 'Administrator' : 'Standard Member';
-
-    const statUserRole = document.getElementById('statUserRole');
-    if (statUserRole) statUserRole.textContent = userRole.toUpperCase();
-
-    // Digital ID Card on user.html
-    const cardMemberName = document.getElementById('cardMemberName');
-    if (cardMemberName) cardMemberName.textContent = username;
-
-    const cardMemberId = document.getElementById('cardMemberId');
-    if (cardMemberId) {
-        let hash = 1000;
-        for (let i = 0; i < username.length; i++) hash += username.charCodeAt(i) * 31;
-        cardMemberId.textContent = `HB-2026-${Math.abs(hash % 9000 + 1000)}`;
-    }
-
-    // If an Admin views user.html, provide a button to easily switch back to admin.html
-    const navAdminSwitch = document.getElementById('navAdminSwitch');
-    if (navAdminSwitch && userRole === 'admin') {
-        navAdminSwitch.style.display = 'inline-flex';
-    }
-
-    const infoLoginTime = document.getElementById('infoLoginTime');
-    if (infoLoginTime) {
-        if (currentUser.loginTime) {
-            infoLoginTime.textContent = new Date(currentUser.loginTime).toLocaleString();
-        } else {
-            infoLoginTime.textContent = new Date().toLocaleString();
-        }
-    }
-
-    const timelineLoginDate = document.getElementById('timelineLoginDate');
-    if (timelineLoginDate) {
-        timelineLoginDate.textContent = `Active Session (${new Date().toLocaleTimeString()}) • SQL Server PBKDF2`;
-    }
+function clearClientSession() {
+    Object.values(SESSION_KEYS).forEach(k => sessionStorage.removeItem(k));
+    localStorage.removeItem('currentUser');
+    localStorage.removeItem('authToken');
+    localStorage.removeItem('helloBuddyUsers');
 }
 
-// ==========================================
-// 2. LOGOUT FUNCTIONALITY
-// ==========================================
-function logout() {
-    if (confirm('Are you sure you want to log out of your account?')) {
-        localStorage.removeItem('currentUser');
-        localStorage.removeItem('authToken');
-        sessionStorage.clear();
-        window.location.href = 'index.html';
-    }
-}
-
-const logoutBtn = document.getElementById('logoutBtn');
-if (logoutBtn) logoutBtn.addEventListener('click', logout);
-
-const bottomLogoutBtn = document.getElementById('bottomLogoutBtn');
-if (bottomLogoutBtn) bottomLogoutBtn.addEventListener('click', logout);
-
-
-// ==========================================
-// 3. ADMIN DASHBOARD CONTROLS & TABLE
-// ==========================================
-if (isAdminPage) {
-    let allLoadedUsers = [];
-    let currentFilter = 'all';
-
-    function appendTerminalLog(tag, msg, type = 'info') {
-        const terminal = document.getElementById('adminTerminalLogs');
-        if (!terminal) return;
-
-        const time = new Date().toLocaleTimeString();
-        const entry = document.createElement('div');
-        entry.className = 'log-entry';
-
-        const colorClass = type === 'success' ? 'log-success' : (type === 'warn' ? 'log-warn' : '');
-        entry.innerHTML = `<span class="log-time">[${time}]</span> <span class="log-tag">[${tag}]</span> <span class="${colorClass}">${escapeHtml(msg)}</span>`;
-        terminal.appendChild(entry);
-        terminal.scrollTop = terminal.scrollHeight;
-    }
-
-    function renderUserTable(usersToRender) {
-        const tableBody = document.getElementById('userTableBody');
-        const statTotalUsers = document.getElementById('statTotalUsers');
-
-        if (statTotalUsers) {
-            statTotalUsers.textContent = usersToRender.length;
-        }
-
-        if (!tableBody) return;
-
-        if (usersToRender.length === 0) {
-            tableBody.innerHTML = `
-                <tr>
-                    <td colspan="5" class="table-loading">No matching user records found.</td>
-                </tr>
-            `;
-            return;
-        }
-
-        tableBody.innerHTML = usersToRender.map(user => {
-            const dateFormatted = user.createdAt ? new Date(user.createdAt).toLocaleDateString() : 'Active';
-            const roleBadgeClass = (user.role || '').toLowerCase() === 'admin' ? 'admin-badge' : 'user-badge';
-            const roleIcon = (user.role || '').toLowerCase() === 'admin' ? 'fa-crown' : 'fa-user';
-
-            return `
-                <tr>
-                    <td><strong>#${user.id}</strong></td>
-                    <td>
-                        <i class="fa-solid fa-user-circle" style="opacity: 0.7; margin-right: 6px;"></i>
-                        <strong>${escapeHtml(user.username)}</strong>
-                    </td>
-                    <td>
-                        <span class="role-badge ${roleBadgeClass}">
-                            <i class="fa-solid ${roleIcon}"></i> ${escapeHtml(user.role || 'user')}
-                        </span>
-                    </td>
-                    <td>${dateFormatted}</td>
-                    <td>
-                        <span style="color: #4ade80; font-size: 12.5px;">
-                            <i class="fa-solid fa-circle" style="font-size: 8px;"></i> Active
-                        </span>
-                    </td>
-                </tr>
-            `;
-        }).join('');
-    }
-
-    function filterAndSearchUsers() {
-        const query = (document.getElementById('adminUserSearch')?.value || '').toLowerCase().trim();
-
-        const filtered = allLoadedUsers.filter(u => {
-            const matchesRole = currentFilter === 'all'
-                ? true
-                : (u.role || '').toLowerCase() === currentFilter;
-            const matchesQuery = query === ''
-                ? true
-                : (u.username || '').toLowerCase().includes(query) || (u.role || '').toLowerCase().includes(query);
-            return matchesRole && matchesQuery;
-        });
-
-        renderUserTable(filtered);
-    }
-
-    // Live search input
-    const adminUserSearch = document.getElementById('adminUserSearch');
-    if (adminUserSearch) {
-        adminUserSearch.addEventListener('input', filterAndSearchUsers);
-    }
-
-    // Filter Chips
-    const filterChips = document.querySelectorAll('.filter-chip');
-    filterChips.forEach(chip => {
-        chip.addEventListener('click', () => {
-            filterChips.forEach(c => c.classList.remove('active'));
-            chip.classList.add('active');
-            currentFilter = chip.getAttribute('data-filter') || 'all';
-            filterAndSearchUsers();
-            appendTerminalLog('FILTER', `Applied user view filter: ${currentFilter}`);
-        });
-    });
-
-    async function loadAdminData() {
-        appendTerminalLog('QUERY', 'Fetching user records from SQL Server / API...');
-
-        // Start with default users
-        let users = [
-            { id: 1, username: 'shahriar', role: 'admin', createdAt: new Date().toISOString() },
-            { id: 2, username: 'john_member', role: 'user', createdAt: new Date().toISOString() }
-        ];
-
-        // Also merge local browser registered accounts
-        try {
-            const localUsers = JSON.parse(localStorage.getItem('helloBuddyUsers') || '{}');
-            Object.values(localUsers).forEach((lu, idx) => {
-                if (!users.some(u => u.username.toLowerCase() === lu.username.toLowerCase())) {
-                    users.push({
-                        id: users.length + 1,
-                        username: lu.username,
-                        role: lu.role || 'user',
-                        createdAt: new Date().toISOString()
-                    });
-                }
-            });
-        } catch (e) { }
-
-        try {
-            const response = await fetch(`${API_BASE_URL}/admin/users`);
-            if (response.ok) {
-                const apiUsers = await response.json();
-                if (Array.isArray(apiUsers) && apiUsers.length > 0) {
-                    apiUsers.forEach(au => {
-                        if (!users.some(u => u.username.toLowerCase() === au.username.toLowerCase())) {
-                            users.push(au);
-                        }
-                    });
-                }
-                appendTerminalLog('SUCCESS', `Synchronized ${users.length} user records with database engine`, 'success');
-            }
-        } catch (err) {
-            appendTerminalLog('NOTICE', 'Using cached SQL Server records (Local/Vercel state)', 'warn');
-        }
-
-        allLoadedUsers = users;
-        filterAndSearchUsers();
-    }
-
-    // Refresh button
-    const refreshBtn = document.getElementById('refreshBtn');
-    if (refreshBtn) {
-        refreshBtn.addEventListener('click', () => {
-            loadAdminData();
-        });
-    }
-
-    // Add User Directly
-    const addUserBtn = document.getElementById('addUserBtn');
-    if (addUserBtn) {
-        addUserBtn.addEventListener('click', () => {
-            const newUsername = prompt('Enter new Username or Email:');
-            if (!newUsername || !newUsername.trim()) return;
-
-            const newRole = prompt('Enter Role ("admin" or "user"):', 'user');
-            const cleanRole = (newRole && newRole.toLowerCase() === 'admin') ? 'admin' : 'user';
-
-            const newUserObj = {
-                id: allLoadedUsers.length + 1,
-                username: newUsername.trim(),
-                role: cleanRole,
-                createdAt: new Date().toISOString()
-            };
-
-            allLoadedUsers.unshift(newUserObj);
-
-            // Save in local users
-            try {
-                const localUsers = JSON.parse(localStorage.getItem('helloBuddyUsers') || '{}');
-                localUsers[newUsername.trim().toLowerCase()] = { username: newUsername.trim(), role: cleanRole };
-                localStorage.setItem('helloBuddyUsers', JSON.stringify(localUsers));
-            } catch (e) { }
-
-            filterAndSearchUsers();
-            appendTerminalLog('ADMIN', `Created new user "${newUsername.trim()}" with role "${cleanRole}"`, 'success');
-            alert(`User ${newUsername.trim()} created successfully with role: ${cleanRole}`);
-        });
-    }
-
-    // Export CSV
-    const exportCsvBtn = document.getElementById('exportCsvBtn');
-    if (exportCsvBtn) {
-        exportCsvBtn.addEventListener('click', () => {
-            const rows = [
-                ['ID', 'Username', 'Role', 'Created Date'],
-                ...allLoadedUsers.map(u => [u.id, u.username, u.role, u.createdAt || 'N/A'])
-            ];
-            const csvContent = "data:text/csv;charset=utf-8," + rows.map(e => e.join(",")).join("\n");
-            const encodedUri = encodeURI(csvContent);
-            const link = document.createElement("a");
-            link.setAttribute("href", encodedUri);
-            link.setAttribute("download", `hellobuddy_users_${Date.now()}.csv`);
-            document.body.appendChild(link);
-            link.click();
-            document.body.removeChild(link);
-
-            appendTerminalLog('EXPORT', 'Exported database records to CSV file', 'success');
-        });
-    }
-
-    // Quick Action Cards
-    document.getElementById('btnBackupDb')?.addEventListener('click', () => {
-        appendTerminalLog('BACKUP', 'Initiating snapshot of MSSQL UserAuthDB...', 'info');
-        setTimeout(() => {
-            appendTerminalLog('BACKUP', 'Snapshot created: UserAuthDB_backup.bak (Checksum SHA-256 OK)', 'success');
-            alert('Database backup created successfully! Saved to backup log.');
-        }, 600);
-    });
-
-    document.getElementById('btnClearSessions')?.addEventListener('click', () => {
-        appendTerminalLog('MAINT', 'Purged 0 expired sessions. Memory utilization optimal.', 'success');
-        alert('All inactive and expired sessions have been cleaned.');
-    });
-
-    document.getElementById('btnBroadcast')?.addEventListener('click', () => {
-        const msg = prompt('Enter system announcement to broadcast:', 'Scheduled database maintenance at 02:00 UTC.');
-        if (msg) {
-            appendTerminalLog('BROADCAST', `System Notice Published: "${msg}"`, 'warn');
-            alert('Announcement broadcasted to all logged-in members!');
-        }
-    });
-
-    // Initial load
-    loadAdminData();
-}
-
-
-// ==========================================
-// 4. USER HUB INTERACTIVE FEATURES
-// ==========================================
-if (isUserPage) {
-    // Self-service password change form
-    const userPasswordForm = document.getElementById('userPasswordForm');
-    const pwdChangeMsg = document.getElementById('pwdChangeMsg');
-
-    if (userPasswordForm) {
-        userPasswordForm.addEventListener('submit', (e) => {
-            e.preventDefault();
-            const curr = document.getElementById('userCurrentPwd').value;
-            const newP = document.getElementById('userNewPwd').value;
-            const conf = document.getElementById('userConfirmPwd').value;
-
-            if (newP.length < 6) {
-                if (pwdChangeMsg) {
-                    pwdChangeMsg.textContent = 'New password must be at least 6 characters.';
-                    pwdChangeMsg.className = 'message-banner error';
-                    pwdChangeMsg.style.display = 'block';
-                }
-                return;
-            }
-
-            if (newP !== conf) {
-                if (pwdChangeMsg) {
-                    pwdChangeMsg.textContent = 'New passwords do not match.';
-                    pwdChangeMsg.className = 'message-banner error';
-                    pwdChangeMsg.style.display = 'block';
-                }
-                return;
-            }
-
-            // Simulate successful password update
-            if (pwdChangeMsg) {
-                pwdChangeMsg.textContent = 'Password updated successfully and encrypted with PBKDF2!';
-                pwdChangeMsg.className = 'message-banner success';
-                pwdChangeMsg.style.display = 'block';
-            }
-
-            userPasswordForm.reset();
-
-            setTimeout(() => {
-                if (pwdChangeMsg) pwdChangeMsg.style.display = 'none';
-            }, 3500);
-        });
-    }
-
-    // Toggle 2FA switch
-    const pref2FA = document.getElementById('pref2FA');
-    if (pref2FA) {
-        pref2FA.addEventListener('change', () => {
-            if (pref2FA.checked) {
-                alert('Two-Factor Authentication (2FA) is now ENABLED for your account.');
-            } else {
-                alert('Two-Factor Authentication (2FA) disabled.');
-            }
-        });
-    }
-}
-
-// Utility: Escape HTML for security
 function escapeHtml(text) {
-    if (!text) return '';
-    const map = {
+    if (text === null || text === undefined) return '';
+    return String(text).replace(/[&<>"']/g, ch => ({
         '&': '&amp;',
         '<': '&lt;',
         '>': '&gt;',
         '"': '&quot;',
         "'": '&#039;'
-    };
-    return text.toString().replace(/[&<>"']/g, m => map[m]);
+    }[ch]));
 }
+
+function formatDateTime(iso) {
+    if (!iso) return 'Never';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return 'N/A';
+    return d.toLocaleString();
+}
+
+function formatDate(iso) {
+    if (!iso) return 'N/A';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return 'N/A';
+    return d.toLocaleDateString();
+}
+
+function showToast(message, type = 'info') {
+    const container = document.getElementById('toastContainer');
+    if (!container) return;
+
+    const iconMap = {
+        success: 'fa-circle-check',
+        error: 'fa-circle-xmark',
+        warning: 'fa-triangle-exclamation',
+        info: 'fa-circle-info'
+    };
+
+    const toast = document.createElement('div');
+    toast.className = `toast toast-${type}`;
+    toast.innerHTML = `<i class="fa-solid ${iconMap[type] || 'fa-circle-info'}"></i><span>${escapeHtml(message)}</span>`;
+    container.appendChild(toast);
+
+    setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateX(16px)';
+        toast.style.transition = 'all 0.25s ease';
+        setTimeout(() => toast.remove(), 260);
+    }, 3600);
+}
+
+function showBanner(id, message, type = 'error') {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = message;
+    el.className = `message-banner ${type}`;
+    el.style.display = 'block';
+}
+
+function clearBanner(id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = '';
+    el.className = 'message-banner';
+    el.style.display = 'none';
+}
+
+function openModal(id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.hidden = false;
+    document.body.classList.add('modal-open');
+}
+
+function closeModal(id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.hidden = true;
+    document.body.classList.remove('modal-open');
+}
+
+function evaluatePasswordStrength(pwd) {
+    let score = 0;
+    if (!pwd) return { score: 0, label: 'Enter password', color: 'transparent', width: '0%' };
+    if (pwd.length >= 6) score++;
+    if (pwd.length >= 10) score++;
+    if (/[A-Z]/.test(pwd) && /[a-z]/.test(pwd)) score++;
+    if (/\d/.test(pwd)) score++;
+    if (/[^A-Za-z0-9]/.test(pwd)) score++;
+
+    if (pwd.length < 6 || score <= 1) return { score: 1, label: 'Weak', color: '#ef4444', width: '25%' };
+    if (score === 2) return { score: 2, label: 'Fair', color: '#f59e0b', width: '50%' };
+    if (score === 3 || score === 4) return { score: 3, label: 'Good', color: '#3b82f6', width: '75%' };
+    return { score: 4, label: 'Strong', color: '#10b981', width: '100%' };
+}
+
+function bindStrengthMeter(inputId, barId, labelId) {
+    const input = document.getElementById(inputId);
+    const bar = document.getElementById(barId);
+    const label = document.getElementById(labelId);
+    if (!input || !bar || !label) return;
+    input.addEventListener('input', () => {
+        const res = evaluatePasswordStrength(input.value);
+        bar.style.width = res.width;
+        bar.style.backgroundColor = res.color;
+        label.textContent = res.label;
+        label.style.color = res.score === 0 ? 'rgba(255,255,255,0.72)' : res.color;
+    });
+}
+
+function generateStrongPassword(length = 14) {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%&*';
+    const arr = new Uint32Array(length);
+    crypto.getRandomValues(arr);
+    let out = '';
+    for (let i = 0; i < length; i++) {
+        out += chars[arr[i] % chars.length];
+    }
+    return out;
+}
+
+async function apiFetch(path, options = {}) {
+    const token = getToken();
+    const headers = {
+        'Accept': 'application/json',
+        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+        ...(options.headers || {})
+    };
+
+    const res = await fetch(`${API_BASE_URL}${path}`, {
+        ...options,
+        headers,
+        cache: 'no-store'
+    });
+
+    if (res.status === 401 && !options.skipAuthRedirect) {
+        await revokeAndRedirect('expired');
+        throw new Error('Session expired');
+    }
+
+    const data = await res.json().catch(() => null);
+    return { ok: res.ok, status: res.status, data };
+}
+
+// ==========================================
+// 2. SECURITY: BACK/FORWARD GUARD & LOGOUT
+// ==========================================
+function isBackForwardNavigation() {
+    try {
+        const entries = performance.getEntriesByType('navigation');
+        if (entries && entries.length > 0) {
+            return entries[0].type === 'back_forward';
+        }
+        // Legacy fallback
+        return performance.navigation && performance.navigation.type === 2;
+    } catch {
+        return false;
+    }
+}
+
+async function revokeAndRedirect(reason = 'logout') {
+    if (isRevoking) return;
+    isRevoking = true;
+    document.body.classList.add('auth-checking');
+
+    clearIdleTimers();
+    const token = getToken();
+    clearClientSession();
+
+    if (token) {
+        try {
+            await fetch(`${API_BASE_URL}/auth/logout`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${token}`
+                },
+                body: JSON.stringify({ reason }),
+                keepalive: true
+            });
+        } catch {
+            // Best effort
+        }
+    }
+
+    window.location.replace(`index.html?reason=${encodeURIComponent(reason)}`);
+}
+
+// Immediately revoke if restored from browser bfcache (Back/Forward)
+window.addEventListener('pageshow', (event) => {
+    if (event.persisted || isBackForwardNavigation()) {
+        revokeAndRedirect('back_forward');
+    }
+});
+
+// Re-verify session when returning to a hidden tab
+document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState === 'visible' && currentUser && !isRevoking) {
+        try {
+            const token = getToken();
+            if (!token) {
+                await revokeAndRedirect('expired');
+                return;
+            }
+            const res = await fetch(`${API_BASE_URL}/auth/me`, {
+                headers: { 'Authorization': `Bearer ${token}` },
+                cache: 'no-store'
+            });
+            if (!res.ok) {
+                await revokeAndRedirect('expired');
+            }
+        } catch {
+            // Do not kick out on brief network blip
+        }
+    }
+});
+
+// Mark intentional internal link clicks (User View <-> Admin Panel)
+document.getElementById('navUserSwitch')?.addEventListener('click', () => {
+    sessionStorage.setItem(SESSION_KEYS.internalNav, String(Date.now()));
+});
+document.getElementById('navAdminSwitch')?.addEventListener('click', () => {
+    sessionStorage.setItem(SESSION_KEYS.internalNav, String(Date.now()));
+});
+
+// ==========================================
+// 3. INACTIVITY AUTO-LOGOUT TIMER
+// ==========================================
+function clearIdleTimers() {
+    clearTimeout(idleWarnTimer);
+    clearTimeout(idleLogoutTimer);
+    clearInterval(countdownInterval);
+}
+
+function resetIdleTimers() {
+    if (!currentUser || isRevoking) return;
+    clearIdleTimers();
+    closeModal('timeoutModal');
+
+    idleWarnTimer = setTimeout(() => {
+        let secs = Math.round((IDLE_LOGOUT_MS - IDLE_WARNING_MS) / 1000);
+        const cdEl = document.getElementById('timeoutCountdown');
+        if (cdEl) cdEl.textContent = String(secs);
+        openModal('timeoutModal');
+
+        countdownInterval = setInterval(() => {
+            secs = Math.max(0, secs - 1);
+            if (cdEl) cdEl.textContent = String(secs);
+        }, 1000);
+    }, IDLE_WARNING_MS);
+
+    idleLogoutTimer = setTimeout(() => {
+        revokeAndRedirect('timeout');
+    }, IDLE_LOGOUT_MS);
+}
+
+function initIdleTracking() {
+    ['mousemove', 'keydown', 'click', 'scroll', 'touchstart'].forEach(evt => {
+        document.addEventListener(evt, () => {
+            const modal = document.getElementById('timeoutModal');
+            if (modal && modal.hidden) {
+                resetIdleTimers();
+            }
+        }, { passive: true });
+    });
+
+    document.getElementById('stayLoggedInBtn')?.addEventListener('click', async () => {
+        resetIdleTimers();
+        try {
+            await apiFetch('/auth/me');
+            showToast('Session extended.', 'success');
+        } catch {
+            // handled by apiFetch
+        }
+    });
+
+    document.getElementById('timeoutLogoutNowBtn')?.addEventListener('click', () => {
+        revokeAndRedirect('logout');
+    });
+
+    resetIdleTimers();
+}
+
+// ==========================================
+// 4. GLOBAL MODAL & LOGOUT BINDINGS
+// ==========================================
+function bindCommonUI() {
+    document.querySelectorAll('[data-close]').forEach(btn => {
+        btn.addEventListener('click', () => closeModal(btn.getAttribute('data-close')));
+    });
+
+    document.querySelectorAll('.modal-backdrop').forEach(backdrop => {
+        backdrop.addEventListener('click', (e) => {
+            if (e.target === backdrop && backdrop.id !== 'timeoutModal') {
+                closeModal(backdrop.id);
+            }
+        });
+    });
+
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+            document.querySelectorAll('.modal-backdrop:not([hidden])').forEach(m => {
+                if (m.id !== 'timeoutModal') m.hidden = true;
+            });
+            document.body.classList.remove('modal-open');
+        }
+    });
+
+    document.querySelectorAll('[data-toggle-input]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const target = document.getElementById(btn.getAttribute('data-toggle-input'));
+            const icon = btn.querySelector('i');
+            if (!target) return;
+            const show = target.type === 'password';
+            target.type = show ? 'text' : 'password';
+            if (icon) {
+                icon.classList.toggle('fa-eye', !show);
+                icon.classList.toggle('fa-eye-slash', show);
+            }
+        });
+    });
+
+    const openLogout = () => openModal('logoutModal');
+    document.getElementById('logoutBtn')?.addEventListener('click', openLogout);
+    document.getElementById('bottomLogoutBtn')?.addEventListener('click', openLogout);
+    document.getElementById('confirmLogoutBtn')?.addEventListener('click', () => revokeAndRedirect('logout'));
+}
+
+// ==========================================
+// 5. BOOTSTRAP: VERIFY SESSION ON SERVER FIRST
+// ==========================================
+async function bootstrapDashboard() {
+    bindCommonUI();
+
+    // Immediately kick out if entered via browser Back/Forward
+    if (isBackForwardNavigation()) {
+        await revokeAndRedirect('back_forward');
+        return;
+    }
+
+    const token = getToken();
+    if (!token) {
+        window.location.replace('index.html?reason=unauthorized');
+        return;
+    }
+
+    try {
+        const { ok, data } = await apiFetch('/auth/me');
+        if (!ok || !data || !data.user) {
+            await revokeAndRedirect('expired');
+            return;
+        }
+
+        currentUser = data.user;
+        sessionStorage.setItem(SESSION_KEYS.user, JSON.stringify(currentUser));
+        if (data.session?.expiresAt) {
+            sessionStorage.setItem(SESSION_KEYS.expiresAt, data.session.expiresAt);
+        }
+
+        const role = (currentUser.role || 'user').toLowerCase();
+        if (isAdminPage && role !== 'admin') {
+            window.location.replace('user.html?reason=forbidden');
+            return;
+        }
+
+        // Reveal page only AFTER server verified auth & role
+        document.body.classList.remove('auth-checking');
+        populateHeaderAndIdentity(currentUser);
+        initIdleTracking();
+
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('reason') === 'forbidden') {
+            showToast('Access denied: Administrator privileges are required for the Admin Console.', 'error');
+            window.history.replaceState({}, document.title, window.location.pathname);
+        }
+
+        if (isAdminPage) {
+            initAdminConsole();
+        } else if (isUserPage) {
+            initUserHub();
+        }
+    } catch {
+        // Error already triggered redirect if 401
+        if (!isRevoking) {
+            document.body.classList.remove('auth-checking');
+            showToast('Cannot reach backend API. Please ensure start-backend.bat is running.', 'error');
+        }
+    }
+}
+
+function populateHeaderAndIdentity(user) {
+    const display = user.fullName || user.username || 'Member';
+    const role = (user.role || 'user').toLowerCase();
+
+    const set = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = val;
+    };
+
+    set('navUsername', user.username);
+    set('adminGreetingName', display);
+    set('userGreetingName', display);
+    set('infoUsername', user.username);
+    set('infoRole', role === 'admin' ? 'Administrator' : 'Standard Member');
+    set('infoLoginTime', formatDateTime(user.lastLoginAt));
+    set('cardMemberName', display);
+    set('cardMemberId', `HB-${new Date(user.createdAt || Date.now()).getFullYear()}-${String(user.id || 1).padStart(4, '0')}`);
+    set('cardTierLabel', role === 'admin' ? 'Administrator' : 'Standard Member');
+    set('cardMemberSince', formatDate(user.createdAt));
+
+    const navAdminSwitch = document.getElementById('navAdminSwitch');
+    if (navAdminSwitch && role === 'admin') {
+        navAdminSwitch.style.display = 'inline-flex';
+    }
+
+    const userNavRoleBadge = document.getElementById('userNavRoleBadge');
+    if (userNavRoleBadge && role === 'admin') {
+        userNavRoleBadge.className = 'role-badge admin-badge';
+        userNavRoleBadge.innerHTML = '<i class="fa-solid fa-crown"></i> Admin';
+    }
+}
+
+// ==========================================
+// 6. ADMIN CONSOLE (REAL DATABASE CRUD)
+// ==========================================
+function initAdminConsole() {
+    bindStrengthMeter('addPassword', 'addPwdStrengthBar', 'addPwdStrengthLabel');
+
+    document.getElementById('adminUserSearch')?.addEventListener('input', filterAndRenderUsers);
+
+    const chips = document.querySelectorAll('.filter-chip');
+    chips.forEach(chip => {
+        chip.addEventListener('click', () => {
+            chips.forEach(c => c.classList.remove('active'));
+            chip.classList.add('active');
+            currentFilter = chip.getAttribute('data-filter') || 'all';
+            filterAndRenderUsers();
+        });
+    });
+
+    document.getElementById('refreshBtn')?.addEventListener('click', () => loadAllAdminData(true));
+    document.getElementById('refreshLogsBtn')?.addEventListener('click', loadAuditLogs);
+    document.getElementById('btnLockNotice')?.addEventListener('click', () => loadAllAdminData(true));
+
+    // Add User Modal
+    document.getElementById('addUserBtn')?.addEventListener('click', () => {
+        clearBanner('addUserMessage');
+        document.getElementById('addUserForm')?.reset();
+        document.getElementById('addIsActive').checked = true;
+        document.getElementById('addPwdStrengthBar').style.width = '0%';
+        document.getElementById('addPwdStrengthLabel').textContent = 'Enter password';
+        openModal('addUserModal');
+        setTimeout(() => document.getElementById('addUsername')?.focus(), 60);
+    });
+
+    document.getElementById('genAddPwdBtn')?.addEventListener('click', () => {
+        const pwd = generateStrongPassword();
+        const input = document.getElementById('addPassword');
+        if (input) {
+            input.type = 'text';
+            input.value = pwd;
+            input.dispatchEvent(new Event('input'));
+        }
+        showToast('Strong password generated — copy it before saving.', 'info');
+    });
+
+    document.getElementById('addUserForm')?.addEventListener('submit', handleAddUserSubmit);
+
+    // Edit User Form
+    document.getElementById('editUserForm')?.addEventListener('submit', handleEditUserSubmit);
+
+    // Reset Password Form
+    document.getElementById('genResetPwdBtn')?.addEventListener('click', () => {
+        const pwd = generateStrongPassword();
+        const input = document.getElementById('resetNewPassword');
+        if (input) {
+            input.type = 'text';
+            input.value = pwd;
+        }
+    });
+    document.getElementById('resetPwdForm')?.addEventListener('submit', handleResetPasswordSubmit);
+
+    // Delete Confirm
+    document.getElementById('confirmDeleteUserBtn')?.addEventListener('click', handleDeleteUserConfirm);
+
+    // Export CSV (safe from formula injection)
+    document.getElementById('exportCsvBtn')?.addEventListener('click', exportUsersCsv);
+
+    // Export JSON Security Snapshot
+    document.getElementById('btnExportJson')?.addEventListener('click', () => {
+        const payload = {
+            exportedAt: new Date().toISOString(),
+            exportedBy: currentUser.username,
+            userCount: allLoadedUsers.length,
+            users: allLoadedUsers
+        };
+        downloadFile(
+            JSON.stringify(payload, null, 2),
+            `hellobuddy_snapshot_${Date.now()}.json`,
+            'application/json'
+        );
+        showToast('Security snapshot exported as JSON.', 'success');
+    });
+
+    // Real Cleanup Expired Sessions
+    document.getElementById('btnClearSessions')?.addEventListener('click', async () => {
+        try {
+            const { ok, data } = await apiFetch('/admin/sessions/cleanup', { method: 'POST' });
+            if (ok) {
+                showToast(data?.message || 'Expired sessions cleaned.', 'success');
+                await loadAllAdminData(false);
+            } else {
+                showToast(data?.message || 'Could not clean sessions.', 'error');
+            }
+        } catch {
+            showToast('Network error cleaning sessions.', 'error');
+        }
+    });
+
+    // Delegated table row actions
+    document.getElementById('userTableBody')?.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-action]');
+        if (!btn) return;
+        const id = Number(btn.getAttribute('data-id'));
+        const action = btn.getAttribute('data-action');
+        const user = allLoadedUsers.find(u => u.id === id);
+        if (!user) return;
+
+        if (action === 'edit') openEditModal(user);
+        else if (action === 'reset') openResetPwdModal(user);
+        else if (action === 'unlock') handleUnlockUser(user);
+        else if (action === 'delete') openDeleteModal(user);
+    });
+
+    loadAllAdminData(false);
+}
+
+async function loadAllAdminData(showFeedback = false) {
+    await Promise.all([loadAdminUsers(), loadAdminStats(), loadAuditLogs()]);
+    if (showFeedback) {
+        showToast('Dashboard synchronized with database.', 'success');
+    }
+}
+
+async function loadAdminUsers() {
+    const tbody = document.getElementById('userTableBody');
+    try {
+        const { ok, data } = await apiFetch('/admin/users');
+        if (!ok || !Array.isArray(data)) {
+            if (tbody) {
+                tbody.innerHTML = `<tr><td colspan="6" class="table-loading" style="color:#fca5a5;">${escapeHtml(data?.message || 'Failed to load users from database.')}</td></tr>`;
+            }
+            return;
+        }
+        allLoadedUsers = data;
+        filterAndRenderUsers();
+    } catch {
+        if (tbody) {
+            tbody.innerHTML = `<tr><td colspan="6" class="table-loading" style="color:#fca5a5;">Cannot reach backend API. Ensure start-backend.bat is running.</td></tr>`;
+        }
+    }
+}
+
+async function loadAdminStats() {
+    try {
+        const { ok, data } = await apiFetch('/admin/stats');
+        if (!ok || !data) return;
+
+        document.getElementById('statTotalUsers').textContent = data.totalUsers ?? 0;
+        document.getElementById('statRoleBreakdown').textContent = `${data.adminCount ?? 0} admin(s) • ${data.memberCount ?? 0} member(s)`;
+        document.getElementById('statDbName').textContent = data.database || 'Database';
+        document.getElementById('statDbServer').textContent = data.mode === 'mssql'
+            ? `SQL Server (${data.server || 'localhost'})`
+            : 'Cloud Memory Store (Ephemeral)';
+        document.getElementById('statActiveSessions').textContent = data.activeSessions ?? 0;
+        document.getElementById('statLockedUsers').textContent = `${data.lockedUsers ?? 0} locked`;
+    } catch {
+        // non-fatal
+    }
+}
+
+async function loadAuditLogs() {
+    const terminal = document.getElementById('adminTerminalLogs');
+    if (!terminal) return;
+
+    try {
+        const { ok, data } = await apiFetch('/admin/audit-logs');
+        if (!ok || !Array.isArray(data)) {
+            terminal.innerHTML = `<div class="log-entry"><span class="log-warn">Could not load audit logs.</span></div>`;
+            return;
+        }
+
+        if (data.length === 0) {
+            terminal.innerHTML = `<div class="log-entry">No audit events recorded yet.</div>`;
+            return;
+        }
+
+        terminal.innerHTML = data.map(log => {
+            const action = String(log.action || 'EVENT');
+            const isGood = action.includes('SUCCESS') || action.includes('CREATE') || action.includes('REGISTER') || action.includes('CLEANED') || action.includes('UNLOCK');
+            const isWarn = action.includes('FAILED') || action.includes('LOCKED') || action.includes('BLOCKED') || action.includes('REVOKED') || action.includes('DELETE');
+            const cls = isWarn ? 'log-warn' : isGood ? 'log-success' : '';
+            return `
+                <div class="log-entry">
+                    <span class="log-time">[${escapeHtml(formatDateTime(log.createdAt))}]</span>
+                    <span class="log-tag">[${escapeHtml(action)}]</span>
+                    <span class="${cls}">${escapeHtml(log.username || 'system')}: ${escapeHtml(log.details || '')}</span>
+                </div>
+            `;
+        }).join('');
+    } catch {
+        terminal.innerHTML = `<div class="log-entry"><span class="log-warn">Offline — cannot fetch audit stream.</span></div>`;
+    }
+}
+
+function filterAndRenderUsers() {
+    const query = (document.getElementById('adminUserSearch')?.value || '').toLowerCase().trim();
+
+    const filtered = allLoadedUsers.filter(u => {
+        const role = (u.role || 'user').toLowerCase();
+        const isLocked = Boolean(u.isLocked);
+        const isActive = u.isActive !== false;
+
+        let matchesChip = true;
+        if (currentFilter === 'admin') matchesChip = role === 'admin';
+        else if (currentFilter === 'user') matchesChip = role !== 'admin';
+        else if (currentFilter === 'active') matchesChip = isActive && !isLocked;
+        else if (currentFilter === 'attention') matchesChip = !isActive || isLocked;
+
+        const matchesQuery = !query
+            || (u.username || '').toLowerCase().includes(query)
+            || (u.fullName || '').toLowerCase().includes(query)
+            || (u.email || '').toLowerCase().includes(query)
+            || role.includes(query);
+
+        return matchesChip && matchesQuery;
+    });
+
+    const counter = document.getElementById('recordCounter');
+    if (counter) counter.textContent = `${filtered.length} of ${allLoadedUsers.length} shown`;
+
+    renderUserTable(filtered);
+}
+
+function renderUserTable(users) {
+    const tbody = document.getElementById('userTableBody');
+    if (!tbody) return;
+
+    if (users.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="6" class="table-loading">No matching accounts found in database.</td></tr>`;
+        return;
+    }
+
+    tbody.innerHTML = users.map(u => {
+        const role = (u.role || 'user').toLowerCase();
+        const isSelf = currentUser && u.id === currentUser.id;
+        const badgeClass = role === 'admin' ? 'admin-badge' : 'user-badge';
+        const roleIcon = role === 'admin' ? 'fa-crown' : 'fa-user';
+
+        let statusHtml = '<span class="status-pill pill-active"><i class="fa-solid fa-circle"></i> Active</span>';
+        if (u.isActive === false) {
+            statusHtml = '<span class="status-pill pill-disabled"><i class="fa-solid fa-ban"></i> Disabled</span>';
+        } else if (u.isLocked) {
+            statusHtml = '<span class="status-pill pill-locked"><i class="fa-solid fa-lock"></i> Locked</span>';
+        }
+
+        const unlockBtn = u.isLocked
+            ? `<button type="button" class="row-btn row-btn-warn" data-action="unlock" data-id="${u.id}" title="Unlock account"><i class="fa-solid fa-lock-open"></i></button>`
+            : '';
+
+        const deleteBtn = isSelf
+            ? `<button type="button" class="row-btn row-btn-disabled" disabled title="Cannot delete your own active account"><i class="fa-solid fa-trash"></i></button>`
+            : `<button type="button" class="row-btn row-btn-danger" data-action="delete" data-id="${u.id}" title="Delete account"><i class="fa-solid fa-trash"></i></button>`;
+
+        return `
+            <tr>
+                <td><strong>#${u.id}</strong></td>
+                <td>
+                    <div class="user-cell-name">
+                        <strong>${escapeHtml(u.username)}</strong>
+                        ${isSelf ? '<span class="you-tag">YOU</span>' : ''}
+                    </div>
+                    <div class="user-cell-meta">
+                        ${escapeHtml(u.fullName || '')}${u.fullName && u.email ? ' • ' : ''}${escapeHtml(u.email || '')}
+                    </div>
+                </td>
+                <td>
+                    <span class="role-badge ${badgeClass}">
+                        <i class="fa-solid ${roleIcon}"></i> ${escapeHtml(role)}
+                    </span>
+                </td>
+                <td>
+                    <div class="activity-cell">
+                        <span>Created: ${escapeHtml(formatDate(u.createdAt))}</span>
+                        <span class="user-cell-meta">Last login: ${escapeHtml(formatDateTime(u.lastLoginAt))}</span>
+                    </div>
+                </td>
+                <td>${statusHtml}</td>
+                <td class="col-actions">
+                    <div class="row-actions">
+                        <button type="button" class="row-btn" data-action="edit" data-id="${u.id}" title="Edit user"><i class="fa-solid fa-pen"></i></button>
+                        <button type="button" class="row-btn" data-action="reset" data-id="${u.id}" title="Reset password"><i class="fa-solid fa-key"></i></button>
+                        ${unlockBtn}
+                        ${deleteBtn}
+                    </div>
+                </td>
+            </tr>
+        `;
+    }).join('');
+}
+
+async function handleAddUserSubmit(e) {
+    e.preventDefault();
+    clearBanner('addUserMessage');
+
+    const fullName = document.getElementById('addFullName').value.trim();
+    const username = document.getElementById('addUsername').value.trim();
+    const email = document.getElementById('addEmail').value.trim();
+    const role = document.getElementById('addRole').value;
+    const password = document.getElementById('addPassword').value;
+    const isActive = document.getElementById('addIsActive').checked;
+
+    if (!username || username.length < 3) {
+        showBanner('addUserMessage', 'Username must be at least 3 characters.', 'error');
+        return;
+    }
+    if (!password || password.length < 6) {
+        showBanner('addUserMessage', 'Password must be at least 6 characters.', 'error');
+        return;
+    }
+
+    const submitBtn = document.getElementById('addUserSubmitBtn');
+    submitBtn.disabled = true;
+    const orig = submitBtn.innerHTML;
+    submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
+
+    try {
+        const { ok, data } = await apiFetch('/admin/users', {
+            method: 'POST',
+            body: JSON.stringify({
+                username,
+                fullName: fullName || null,
+                email: email || null,
+                password,
+                confirmPassword: password,
+                role,
+                isActive
+            })
+        });
+
+        if (ok) {
+            closeModal('addUserModal');
+            showToast(data?.message || `Saved '${username}' to database!`, 'success');
+            await loadAllAdminData(false);
+        } else {
+            showBanner('addUserMessage', data?.message || 'Failed to save user to database.', 'error');
+        }
+    } catch {
+        showBanner('addUserMessage', 'Could not reach backend API. User was NOT saved.', 'error');
+    } finally {
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = orig;
+    }
+}
+
+function openEditModal(user) {
+    clearBanner('editUserMessage');
+    document.getElementById('editUserId').value = user.id;
+    document.getElementById('editUsernameDisplay').value = user.username;
+    document.getElementById('editFullName').value = user.fullName || '';
+    document.getElementById('editEmail').value = user.email || '';
+    document.getElementById('editRole').value = (user.role || 'user').toLowerCase();
+    document.getElementById('editIsActive').checked = user.isActive !== false;
+    openModal('editUserModal');
+}
+
+async function handleEditUserSubmit(e) {
+    e.preventDefault();
+    clearBanner('editUserMessage');
+
+    const id = Number(document.getElementById('editUserId').value);
+    const fullName = document.getElementById('editFullName').value.trim();
+    const email = document.getElementById('editEmail').value.trim();
+    const role = document.getElementById('editRole').value;
+    const isActive = document.getElementById('editIsActive').checked;
+
+    const btn = document.getElementById('editUserSubmitBtn');
+    btn.disabled = true;
+    try {
+        const { ok, data } = await apiFetch(`/admin/users/${id}`, {
+            method: 'PUT',
+            body: JSON.stringify({ fullName: fullName || null, email: email || null, role, isActive })
+        });
+        if (ok) {
+            closeModal('editUserModal');
+            showToast(data?.message || 'Account updated.', 'success');
+            await loadAllAdminData(false);
+        } else {
+            showBanner('editUserMessage', data?.message || 'Could not update account.', 'error');
+        }
+    } catch {
+        showBanner('editUserMessage', 'Network error updating account.', 'error');
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+function openResetPwdModal(user) {
+    clearBanner('resetPwdMessage');
+    document.getElementById('resetPwdUserId').value = user.id;
+    document.getElementById('resetPwdUsername').textContent = user.username;
+    document.getElementById('resetNewPassword').value = '';
+    document.getElementById('resetNewPassword').type = 'password';
+    openModal('resetPwdModal');
+}
+
+async function handleResetPasswordSubmit(e) {
+    e.preventDefault();
+    clearBanner('resetPwdMessage');
+    const id = Number(document.getElementById('resetPwdUserId').value);
+    const newPassword = document.getElementById('resetNewPassword').value;
+
+    if (!newPassword || newPassword.length < 6) {
+        showBanner('resetPwdMessage', 'Password must be at least 6 characters.', 'error');
+        return;
+    }
+
+    const btn = document.getElementById('resetPwdSubmitBtn');
+    btn.disabled = true;
+    try {
+        const { ok, data } = await apiFetch(`/admin/users/${id}/reset-password`, {
+            method: 'PATCH',
+            body: JSON.stringify({ newPassword })
+        });
+        if (ok) {
+            closeModal('resetPwdModal');
+            showToast(data?.message || 'Password reset successfully.', 'success');
+            await loadAllAdminData(false);
+        } else {
+            showBanner('resetPwdMessage', data?.message || 'Could not reset password.', 'error');
+        }
+    } catch {
+        showBanner('resetPwdMessage', 'Network error resetting password.', 'error');
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+async function handleUnlockUser(user) {
+    try {
+        const { ok, data } = await apiFetch(`/admin/users/${user.id}/unlock`, { method: 'PATCH' });
+        if (ok) {
+            showToast(data?.message || `Unlocked ${user.username}.`, 'success');
+            await loadAllAdminData(false);
+        } else {
+            showToast(data?.message || 'Could not unlock account.', 'error');
+        }
+    } catch {
+        showToast('Network error unlocking account.', 'error');
+    }
+}
+
+function openDeleteModal(user) {
+    document.getElementById('deleteUserId').value = user.id;
+    document.getElementById('deleteUserName').textContent = user.username;
+    openModal('deleteUserModal');
+}
+
+async function handleDeleteUserConfirm() {
+    const id = Number(document.getElementById('deleteUserId').value);
+    const btn = document.getElementById('confirmDeleteUserBtn');
+    btn.disabled = true;
+    try {
+        const { ok, data } = await apiFetch(`/admin/users/${id}`, { method: 'DELETE' });
+        if (ok) {
+            closeModal('deleteUserModal');
+            showToast(data?.message || 'Account deleted from database.', 'success');
+            await loadAllAdminData(false);
+        } else {
+            showToast(data?.message || 'Could not delete account.', 'error');
+        }
+    } catch {
+        showToast('Network error deleting account.', 'error');
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+function csvCell(val) {
+    let s = String(val ?? '');
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return `"${s.replace(/"/g, '""')}"`;
+}
+
+function exportUsersCsv() {
+    const rows = [
+        ['ID', 'Username', 'Full Name', 'Email', 'Role', 'Active', 'Locked', 'Last Login', 'Created Date'],
+        ...allLoadedUsers.map(u => [
+            u.id,
+            u.username,
+            u.fullName || '',
+            u.email || '',
+            u.role,
+            u.isActive !== false ? 'Yes' : 'No',
+            u.isLocked ? 'Yes' : 'No',
+            u.lastLoginAt || '',
+            u.createdAt || ''
+        ])
+    ];
+    const csv = rows.map(r => r.map(csvCell).join(',')).join('\n');
+    downloadFile(csv, `hellobuddy_users_${Date.now()}.csv`, 'text/csv;charset=utf-8;');
+    showToast('Exported database records to CSV.', 'success');
+}
+
+function downloadFile(content, filename, mime) {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+}
+
+// ==========================================
+// 7. USER HUB (REAL PROFILE, SESSIONS, PASSWORD)
+// ==========================================
+function initUserHub() {
+    bindStrengthMeter('userNewPwd', 'userPwdStrengthBar', 'userPwdStrengthLabel');
+
+    // Fill profile inputs
+    document.getElementById('profileFullName').value = currentUser.fullName || '';
+    document.getElementById('profileEmail').value = currentUser.email || '';
+
+    const prefLoginAlerts = document.getElementById('prefLoginAlerts');
+    const pref2FA = document.getElementById('pref2FA');
+    if (prefLoginAlerts) prefLoginAlerts.checked = currentUser.loginAlertsEnabled !== false;
+    if (pref2FA) pref2FA.checked = Boolean(currentUser.twoFactorEnabled);
+
+    document.getElementById('userProfileForm')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        clearBanner('profileMsg');
+        const fullName = document.getElementById('profileFullName').value.trim();
+        const email = document.getElementById('profileEmail').value.trim();
+
+        const btn = document.getElementById('saveProfileBtn');
+        btn.disabled = true;
+        try {
+            const { ok, data } = await apiFetch('/auth/preferences', {
+                method: 'PATCH',
+                body: JSON.stringify({ fullName, email })
+            });
+            if (ok) {
+                currentUser.fullName = data.fullName;
+                currentUser.email = data.email;
+                populateHeaderAndIdentity(currentUser);
+                showBanner('profileMsg', 'Profile saved to database!', 'success');
+                showToast('Profile updated.', 'success');
+                loadUserActivity();
+            } else {
+                showBanner('profileMsg', data?.message || 'Could not save profile.', 'error');
+            }
+        } catch {
+            showBanner('profileMsg', 'Network error saving profile.', 'error');
+        } finally {
+            btn.disabled = false;
+        }
+    });
+
+    const savePrefToggle = async (field, value, label) => {
+        try {
+            const { ok, data } = await apiFetch('/auth/preferences', {
+                method: 'PATCH',
+                body: JSON.stringify({ [field]: value })
+            });
+            if (ok) {
+                currentUser[field] = value;
+                showToast(`${label} ${value ? 'enabled' : 'disabled'}.`, 'success');
+                loadUserActivity();
+            } else {
+                showToast(data?.message || 'Failed to update preference.', 'error');
+            }
+        } catch {
+            showToast('Network error saving preference.', 'error');
+        }
+    };
+
+    prefLoginAlerts?.addEventListener('change', () =>
+        savePrefToggle('loginAlertsEnabled', prefLoginAlerts.checked, 'Login alerts')
+    );
+    pref2FA?.addEventListener('change', () =>
+        savePrefToggle('twoFactorEnabled', pref2FA.checked, '2FA preference')
+    );
+
+    // Real password change
+    document.getElementById('userPasswordForm')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        clearBanner('pwdChangeMsg');
+
+        const currentPassword = document.getElementById('userCurrentPwd').value;
+        const newPassword = document.getElementById('userNewPwd').value;
+        const confirmPassword = document.getElementById('userConfirmPwd').value;
+
+        if (newPassword.length < 6) {
+            showBanner('pwdChangeMsg', 'New password must be at least 6 characters.', 'error');
+            return;
+        }
+        if (newPassword !== confirmPassword) {
+            showBanner('pwdChangeMsg', 'New passwords do not match.', 'error');
+            return;
+        }
+
+        const btn = document.getElementById('btnSavePassword');
+        btn.disabled = true;
+        try {
+            const { ok, data } = await apiFetch('/auth/change-password', {
+                method: 'POST',
+                body: JSON.stringify({ currentPassword, newPassword, confirmPassword })
+            });
+            if (ok) {
+                showBanner('pwdChangeMsg', data?.message || 'Password updated!', 'success');
+                showToast('Password updated and other sessions revoked.', 'success');
+                document.getElementById('userPasswordForm').reset();
+                document.getElementById('userPwdStrengthBar').style.width = '0%';
+                document.getElementById('userPwdStrengthLabel').textContent = 'Enter password';
+                loadUserSessions();
+                loadUserActivity();
+            } else {
+                showBanner('pwdChangeMsg', data?.message || 'Could not update password.', 'error');
+            }
+        } catch {
+            showBanner('pwdChangeMsg', 'Network error updating password.', 'error');
+        } finally {
+            btn.disabled = false;
+        }
+    });
+
+    document.getElementById('refreshSessionsBtn')?.addEventListener('click', loadUserSessions);
+    document.getElementById('activeSessionsList')?.addEventListener('click', async (e) => {
+        const btn = e.target.closest('button[data-revoke-session]');
+        if (!btn) return;
+        const id = Number(btn.getAttribute('data-revoke-session'));
+        const isCurr = btn.getAttribute('data-current') === 'true';
+        try {
+            const { ok, data } = await apiFetch(`/auth/sessions/${id}`, { method: 'DELETE' });
+            if (ok) {
+                if (isCurr || data?.revokedCurrent) {
+                    await revokeAndRedirect('logout');
+                } else {
+                    showToast('Session revoked.', 'success');
+                    loadUserSessions();
+                    loadUserActivity();
+                }
+            } else {
+                showToast(data?.message || 'Could not revoke session.', 'error');
+            }
+        } catch {
+            showToast('Network error revoking session.', 'error');
+        }
+    });
+
+    loadUserSessions();
+    loadUserActivity();
+}
+
+async function loadUserSessions() {
+    const container = document.getElementById('activeSessionsList');
+    if (!container) return;
+
+    try {
+        const { ok, data } = await apiFetch('/auth/sessions');
+        if (!ok || !Array.isArray(data) || data.length === 0) {
+            container.innerHTML = `<div class="table-loading">No active sessions found.</div>`;
+            return;
+        }
+
+        container.innerHTML = data.map(s => `
+            <div class="session-row">
+                <div class="session-info">
+                    <div class="session-title">
+                        <i class="fa-solid fa-desktop"></i>
+                        ${s.isCurrent ? '<strong>Current Browser Session</strong> <span class="you-tag">THIS DEVICE</span>' : '<span>Signed-in Device</span>'}
+                    </div>
+                    <div class="session-meta">
+                        IP: ${escapeHtml(s.ipAddress)} &bull; Started: ${escapeHtml(formatDateTime(s.createdAt))} &bull; Expires: ${escapeHtml(formatDateTime(s.expiresAt))}
+                    </div>
+                </div>
+                <button type="button" class="row-btn row-btn-danger" data-revoke-session="${s.id}" data-current="${s.isCurrent}">
+                    <i class="fa-solid fa-ban"></i> ${s.isCurrent ? 'Sign Out' : 'Revoke'}
+                </button>
+            </div>
+        `).join('');
+    } catch {
+        container.innerHTML = `<div class="table-loading">Unable to load sessions.</div>`;
+    }
+}
+
+async function loadUserActivity() {
+    const container = document.getElementById('userActivityTimeline');
+    if (!container) return;
+
+    try {
+        const { ok, data } = await apiFetch('/auth/activity');
+        if (!ok || !Array.isArray(data) || data.length === 0) {
+            container.innerHTML = `<div class="table-loading">No account activity recorded yet.</div>`;
+            return;
+        }
+
+        container.innerHTML = data.map(item => {
+            const action = String(item.action || 'EVENT');
+            let icon = 'fa-circle-info';
+            let colorClass = 'icon-blue';
+            if (action.includes('LOGIN_SUCCESS')) { icon = 'fa-right-to-bracket'; colorClass = 'icon-green'; }
+            else if (action.includes('PASSWORD')) { icon = 'fa-key'; colorClass = 'icon-purple'; }
+            else if (action.includes('FAIL') || action.includes('REVOKED') || action.includes('LOCKED')) { icon = 'fa-shield-halved'; colorClass = 'icon-amber'; }
+
+            return `
+                <div class="timeline-item">
+                    <div class="timeline-icon ${colorClass}">
+                        <i class="fa-solid ${icon}"></i>
+                    </div>
+                    <div class="timeline-content">
+                        <div class="timeline-title">${escapeHtml(action.replace(/_/g, ' '))}</div>
+                        <div class="timeline-meta">${escapeHtml(item.details || '')} &bull; ${escapeHtml(formatDateTime(item.createdAt))}</div>
+                    </div>
+                </div>
+            `;
+        }).join('');
+    } catch {
+        container.innerHTML = `<div class="table-loading">Unable to load activity.</div>`;
+    }
+}
+
+// Start
+bootstrapDashboard();

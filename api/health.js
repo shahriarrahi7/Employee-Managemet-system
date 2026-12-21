@@ -1,15 +1,23 @@
-// Vercel Serverless Function: Health Check
+const { getStore, setSecurityHeaders } = require('./_store');
+
 module.exports = async (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS');
+    setSecurityHeaders(res, 'GET,OPTIONS');
     if (req.method === 'OPTIONS') return res.status(200).end();
 
-    const users = global.__HELLO_BUDDY_USERS || [];
+    const store = getStore();
+    const now = Date.now();
+    const activeSessionsCount = store.sessions.filter(
+        s => !s.isRevoked && new Date(s.expiresAt).getTime() > now
+    ).length;
 
     return res.status(200).json({
         status: 'Connected',
-        platform: 'Hello Buddy Live Cloud (Vercel)',
-        database: 'Cloud Session Store',
-        registeredUsersCount: users.length
+        mode: 'cloud-memory',
+        platform: 'Hello Buddy Cloud (Vercel)',
+        database: 'Cloud Memory Store (Ephemeral)',
+        warning: 'Data on Vercel serverless memory resets on cold starts. Connect a hosted SQL database for permanent cloud persistence.',
+        registeredUsersCount: store.users.length,
+        adminCount: store.users.filter(u => u.role === 'admin').length,
+        activeSessionsCount
     });
 };

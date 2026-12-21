@@ -1,81 +1,98 @@
-// Vercel Serverless Function: Login
-// Role is STRICTLY determined by what the user selected during registration.
-// No auto-detection based on username keywords.
-// Password is verified against the registered password.
-
-let users = global.__HELLO_BUDDY_USERS || (global.__HELLO_BUDDY_USERS = [
-    { id: 1, username: 'shahriar', password: 'shahriar123', role: 'admin', createdAt: new Date().toISOString() },
-    { id: 2, username: 'admin', password: 'admin123', role: 'admin', createdAt: new Date().toISOString() },
-    { id: 3, username: 'john_member', password: 'user123', role: 'user', createdAt: new Date().toISOString() }
-]);
+const {
+    MAX_FAILED_ATTEMPTS,
+    LOCKOUT_MS,
+    SESSION_MS,
+    EXTENDED_SESSION_MS,
+    verifyPassword,
+    generateToken,
+    hashToken,
+    normalizeRole,
+    cleanOptional,
+    getStore,
+    writeAudit,
+    setSecurityHeaders,
+    getClientIp,
+    toSafeUser
+} = require('../_store');
 
 module.exports = async (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    setSecurityHeaders(res, 'POST,OPTIONS');
     if (req.method === 'OPTIONS') return res.status(200).end();
+    if (req.method !== 'POST') return res.status(405).json({ message: 'Method Not Allowed' });
 
-    if (req.method !== 'POST') {
-        return res.status(405).json({ message: 'Method Not Allowed' });
+    const { username, password, rememberMe } = req.body || {};
+    if (!username || !String(username).trim() || !password) {
+        return res.status(400).json({ message: 'Username and password are required.' });
     }
 
-    const { username, password, clientUsers } = req.body || {};
+    const store = getStore();
+    const trimmed = String(username).trim();
+    const ip = getClientIp(req);
+    const userAgent = cleanOptional(req.headers['user-agent'], 255);
 
-    if (!username || !username.trim()) {
-        return res.status(400).json({ message: 'Please enter your username or email.' });
+    const user = store.users.find(u => u.username.toLowerCase() === trimmed.toLowerCase());
+    if (!user) {
+        writeAudit(null, trimmed, 'LOGIN_FAILED', 'Unknown username attempted login.', ip);
+        return res.status(401).json({ message: 'Invalid username or password.' });
     }
 
-    if (!password) {
-        return res.status(400).json({ message: 'Please enter your password.' });
+    if (!user.isActive) {
+        writeAudit(user.id, user.username, 'LOGIN_BLOCKED', 'Disabled account attempted login.', ip);
+        return res.status(403).json({ message: 'Your account has been disabled. Please contact an administrator.' });
     }
 
-    // Sync client-registered users if serverless function restarted in cold state
-    if (Array.isArray(clientUsers)) {
-        clientUsers.forEach(cu => {
-            if (cu && cu.username) {
-                const exists = users.find(u => u.username.toLowerCase() === cu.username.toLowerCase());
-                if (!exists) {
-                    users.push({
-                        id: users.length + 1,
-                        username: cu.username,
-                        password: cu.password,
-                        role: (cu.role && cu.role.toLowerCase() === 'admin') ? 'admin' : 'user',
-                        createdAt: cu.createdAt || new Date().toISOString()
-                    });
-                } else if (cu.password && cu.password !== exists.password) {
-                    // Update password if changed
-                    exists.password = cu.password;
-                }
-            }
+    if (user.lockoutUntil && new Date(user.lockoutUntil).getTime() > Date.now()) {
+        const minsLeft = Math.max(1, Math.ceil((new Date(user.lockoutUntil).getTime() - Date.now()) / 60000));
+        writeAudit(user.id, user.username, 'LOGIN_BLOCKED', `Locked account attempted login (${minsLeft} min remaining).`, ip);
+        return res.status(423).json({
+            message: `Account temporarily locked due to multiple failed attempts. Try again in ${minsLeft} minute(s).`
         });
     }
 
-    const trimmedUsername = username.trim();
-    const lowerUsername = trimmedUsername.toLowerCase();
-
-    // 1. Find user in registered users
-    const foundUser = users.find(u => u.username.toLowerCase() === lowerUsername);
-
-    if (!foundUser) {
-        return res.status(404).json({
-            message: 'User not found. Please create an account first by clicking "Create Account".'
-        });
-    }
-
-    // 2. Strict password verification
-    if (foundUser.password !== password) {
+    if (!verifyPassword(password, user.passwordHash, user.passwordSalt)) {
+        user.failedLoginAttempts = (user.failedLoginAttempts || 0) + 1;
+        if (user.failedLoginAttempts >= MAX_FAILED_ATTEMPTS) {
+            user.lockoutUntil = new Date(Date.now() + LOCKOUT_MS).toISOString();
+            writeAudit(user.id, user.username, 'ACCOUNT_LOCKED', `Account locked after ${user.failedLoginAttempts} failed attempts.`, ip);
+            return res.status(423).json({ message: 'Too many failed attempts. Account locked for 15 minutes.' });
+        }
+        const remaining = MAX_FAILED_ATTEMPTS - user.failedLoginAttempts;
+        writeAudit(user.id, user.username, 'LOGIN_FAILED', `Invalid password (${remaining} attempt(s) left).`, ip);
         return res.status(401).json({
-            message: 'Incorrect password. Please enter the password you registered with.'
+            message: `Invalid username or password. ${remaining} attempt(s) remaining before temporary lockout.`
         });
     }
 
-    // 3. Strict role resolution — ONLY what was chosen at registration
-    const userRole = (foundUser.role && foundUser.role.toLowerCase() === 'admin') ? 'admin' : 'user';
+    const nowIso = new Date().toISOString();
+    const lifetimeMs = rememberMe ? EXTENDED_SESSION_MS : SESSION_MS;
+    const expiresAt = new Date(Date.now() + lifetimeMs).toISOString();
+
+    user.failedLoginAttempts = 0;
+    user.lockoutUntil = null;
+    user.lastLoginAt = nowIso;
+
+    const rawToken = generateToken();
+    store.sessions.push({
+        id: store.nextSessionId++,
+        userId: user.id,
+        tokenHash: hashToken(rawToken),
+        createdAt: nowIso,
+        lastActivityAt: nowIso,
+        expiresAt,
+        ipAddress: ip,
+        userAgent,
+        isRevoked: false
+    });
+
+    const role = normalizeRole(user.role);
+    writeAudit(user.id, user.username, 'LOGIN_SUCCESS', `Authenticated as '${role}'.`, ip);
 
     return res.status(200).json({
         message: 'Login successful! Welcome back.',
-        username: foundUser.username,
-        role: userRole,
-        token: 'hb_session_' + Date.now()
+        token: rawToken,
+        expiresAt,
+        username: user.username,
+        role,
+        user: toSafeUser(user)
     });
 };

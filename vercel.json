@@ -1,4 +1,28 @@
 {
   "version": 2,
-  "cleanUrls": true
+  "cleanUrls": true,
+  "rewrites": [
+    { "source": "/api/admin/users/:id/reset-password", "destination": "/api/admin/users?id=:id&action=reset-password" },
+    { "source": "/api/admin/users/:id/unlock", "destination": "/api/admin/users?id=:id&action=unlock" },
+    { "source": "/api/admin/users/:id", "destination": "/api/admin/users?id=:id" },
+    { "source": "/api/auth/sessions/:id", "destination": "/api/auth/sessions?id=:id" }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "X-Frame-Options", "value": "DENY" },
+        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" }
+      ]
+    },
+    {
+      "source": "/(index\\.html|admin\\.html|user\\.html|admin|user|)",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate, private, max-age=0" },
+        { "key": "Pragma", "value": "no-cache" },
+        { "key": "Expires", "value": "0" }
+      ]
+    }
+  ]
 }

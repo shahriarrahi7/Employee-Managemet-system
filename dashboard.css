@@ -967,4 +967,346 @@ input:checked + .slider-round:before {
     .admin-search-box {
         max-width: 100%;
     }
+
+    .form-grid-2 {
+        grid-template-columns: 1fr;
+    }
+}
+
+/* ========================================================
+   STANDARD PROJECT UPGRADES (Modals, Row Actions, Sessions)
+======================================================== */
+.nav-subtitle {
+    font-size: 11px;
+    opacity: 0.8;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    margin-left: 4px;
+}
+
+.stat-sub {
+    display: block;
+    font-size: 11.5px;
+    color: rgba(255, 255, 255, 0.72);
+    margin-top: 3px;
+}
+
+.record-counter {
+    font-size: 12.5px;
+    color: rgba(255, 255, 255, 0.75);
+    background: rgba(0, 0, 0, 0.25);
+    padding: 4px 12px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.action-btn-primary {
+    background: linear-gradient(135deg, #2563eb, #4f46e5);
+    border-color: rgba(147, 197, 253, 0.55);
+    font-weight: 600;
+}
+
+.action-btn-primary:hover {
+    background: linear-gradient(135deg, #3b82f6, #6366f1);
+    box-shadow: 0 6px 18px rgba(59, 130, 246, 0.35);
+}
+
+.terminal-refresh-btn {
+    background: rgba(56, 189, 248, 0.16);
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    color: #bae6fd;
+    font-family: inherit;
+    font-size: 11px;
+    padding: 3px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 0.2s;
+}
+
+.terminal-refresh-btn:hover {
+    background: rgba(56, 189, 248, 0.3);
+}
+
+.admin-action-card {
+    font-family: inherit;
+    width: 100%;
+    text-align: left;
+}
+
+.user-cell-name {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.user-cell-meta {
+    font-size: 11.5px;
+    color: rgba(255, 255, 255, 0.65);
+    margin-top: 2px;
+}
+
+.you-tag {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: rgba(56, 189, 248, 0.25);
+    border: 1px solid rgba(56, 189, 248, 0.55);
+    color: #bae6fd;
+    letter-spacing: 0.4px;
+}
+
+.activity-cell {
+    display: flex;
+    flex-direction: column;
+    font-size: 12.5px;
+}
+
+.status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+}
+
+.status-pill i { font-size: 7.5px; }
+.pill-active { background: rgba(22, 163, 74, 0.22); border: 1px solid rgba(74, 222, 128, 0.5); color: #86efac; }
+.pill-disabled { background: rgba(148, 163, 184, 0.22); border: 1px solid rgba(148, 163, 184, 0.45); color: #cbd5e1; }
+.pill-locked { background: rgba(217, 119, 6, 0.26); border: 1px solid rgba(251, 191, 36, 0.6); color: #fde68a; }
+
+.col-actions {
+    text-align: right;
+    white-space: nowrap;
+}
+
+.row-actions {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+}
+
+.row-btn {
+    background: rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    color: #ffffff;
+    border-radius: 8px;
+    padding: 6px 9px;
+    font-size: 12px;
+    font-family: inherit;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.row-btn:hover {
+    background: rgba(255, 255, 255, 0.26);
+    transform: translateY(-1px);
+}
+
+.row-btn-danger {
+    background: rgba(239, 68, 68, 0.2);
+    border-color: rgba(248, 113, 113, 0.5);
+    color: #fecaca;
+}
+
+.row-btn-danger:hover {
+    background: rgba(239, 68, 68, 0.45);
+}
+
+.row-btn-warn {
+    background: rgba(245, 158, 11, 0.22);
+    border-color: rgba(251, 191, 36, 0.55);
+    color: #fde68a;
+}
+
+.row-btn-disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+}
+
+/* Modal Form Layout */
+.modal-wide {
+    max-width: 560px;
+}
+
+.form-grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+}
+
+.modal-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin-bottom: 12px;
+}
+
+.modal-field label {
+    font-size: 12.5px;
+    color: rgba(255, 255, 255, 0.85);
+    font-weight: 500;
+}
+
+.label-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+}
+
+.inline-link-btn {
+    background: transparent;
+    border: none;
+    color: #93c5fd;
+    font-family: inherit;
+    font-size: 11.5px;
+    cursor: pointer;
+    padding: 0;
+}
+
+.inline-link-btn:hover {
+    text-decoration: underline;
+}
+
+.pwd-input-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.pwd-input-wrap .user-input-field {
+    width: 100%;
+    padding-right: 40px;
+}
+
+.pwd-eye-btn {
+    position: absolute;
+    right: 10px;
+    background: transparent;
+    border: none;
+    color: rgba(255, 255, 255, 0.7);
+    cursor: pointer;
+    padding: 4px;
+    font-size: 13px;
+}
+
+.pwd-eye-btn:hover {
+    color: #ffffff;
+}
+
+.user-select-field {
+    background: rgba(15, 23, 42, 0.85);
+    color: #ffffff;
+    cursor: pointer;
+}
+
+.modal-strength {
+    margin: 4px 0 0;
+}
+
+.modal-checkbox-row {
+    margin: 6px 0 4px;
+    font-size: 13px;
+    color: rgba(255, 255, 255, 0.88);
+}
+
+.modal-checkbox-row label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+}
+
+.modal-submit-btn {
+    padding: 10px 20px;
+}
+
+/* User Hub Extras */
+.info-list-single {
+    grid-template-columns: 1fr;
+    gap: 10px;
+    margin-bottom: 16px;
+}
+
+.profile-edit-form {
+    padding-top: 12px;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.prefs-heading {
+    font-size: 14px;
+    font-weight: 600;
+    margin-bottom: 10px;
+    color: rgba(255, 255, 255, 0.92);
+}
+
+.panel-helper {
+    font-size: 12.5px;
+    color: rgba(255, 255, 255, 0.72);
+    margin: -8px 0 16px;
+    line-height: 1.45;
+}
+
+.card-meta-label {
+    opacity: 0.7;
+    font-size: 11px;
+    display: block;
+}
+
+.card-meta-value {
+    color: #e0f2fe;
+    font-size: 13px;
+}
+
+.panel-header-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 14px;
+}
+
+.panel-header-row h3 {
+    margin-bottom: 0;
+}
+
+.sessions-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.session-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    background: rgba(0, 0, 0, 0.2);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 12px;
+    padding: 12px 16px;
+    flex-wrap: wrap;
+}
+
+.session-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13.5px;
+}
+
+.session-meta {
+    font-size: 11.5px;
+    color: rgba(255, 255, 255, 0.68);
+    margin-top: 3px;
+}
+
+.icon-amber {
+    background: rgba(245, 158, 11, 0.28);
+    color: #fcd34d;
 }

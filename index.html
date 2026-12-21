@@ -3,13 +3,14 @@
 
 <head>
     <meta charset="UTF-8">
-
-    <!-- Responsive design -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+    <meta http-equiv="Pragma" content="no-cache">
+    <meta http-equiv="Expires" content="0">
 
     <title>Hello Buddy | Login &amp; Registration</title>
 
-    <!-- Google Fonts for modern typography -->
+    <!-- Google Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
@@ -27,52 +28,47 @@
     <!-- 3D Flip Container -->
     <div class="login-container" id="loginContainer">
 
-        <!-- ========================================== -->
-        <!-- PROMINENT PROJECT BRANDING: HELLO BUDDY    -->
-        <!-- ========================================== -->
+        <!-- Prominent Project Branding -->
         <header class="app-branding">
             <div class="brand-badge-pill">
-                <i class="fa-solid fa-sparkles"></i> WELCOME PORTAL
+                <i class="fa-solid fa-shield-halved"></i> SECURE AUTH PORTAL
             </div>
             <h1 class="project-title">
                 <i class="fa-solid fa-handshake-angle"></i> Hello Buddy
             </h1>
-            <p class="project-tagline">Seamless Access &bull; Secure Authentication</p>
+            <p class="project-tagline">Seamless Access &bull; Role-Based Security</p>
+            <div class="api-status-pill status-checking" id="apiStatusPill" title="Database connection status">
+                <span class="status-dot"></span>
+                <span id="apiStatusText">Checking database...</span>
+            </div>
         </header>
 
-        <!-- Flippable 3D Card Inner (handles transform: rotateY) -->
+        <!-- Flippable 3D Card Inner -->
         <div class="flip-card-inner" id="cardInner">
 
-            
-            <!-- FRONT CARD: LOGIN FORM-->
-            
+            <!-- FRONT CARD: LOGIN FORM -->
             <div class="card-face card-front login-box" id="loginCard">
 
-                <!-- Heading -->
-                <h1>Welcome Back! 👋</h1>
-
-                <p class="subtitle">
-                    Sign in to continue to Hello Buddy
-                </p>
+                <h1>Welcome Back!</h1>
+                <p class="subtitle">Sign in to continue to Hello Buddy</p>
 
                 <!-- Feedback Message Banner -->
-                <div id="loginMessage" class="message-banner" role="alert"></div>
+                <div id="loginMessage" class="message-banner" role="alert" aria-live="polite"></div>
 
                 <!-- Login Form -->
-                <form id="loginForm">
+                <form id="loginForm" novalidate>
 
-                    <!-- Username / Email -->
                     <div class="input-group">
                         <i class="fa-solid fa-user"></i>
                         <input
                             type="text"
                             id="username"
-                            placeholder="Email or Username"
+                            placeholder="Username"
                             autocomplete="username"
+                            required
                         >
                     </div>
 
-                    <!-- Password -->
                     <div class="input-group">
                         <i class="fa-solid fa-lock"></i>
                         <input
@@ -80,42 +76,41 @@
                             id="password"
                             placeholder="Password"
                             autocomplete="current-password"
+                            required
                         >
                         <i
                             class="fa-solid fa-eye password-toggle"
                             id="togglePassword"
+                            role="button"
+                            tabindex="0"
+                            aria-label="Toggle password visibility"
                             title="Show/Hide Password">
                         </i>
                     </div>
 
-                    <!-- Remember + Forgot -->
                     <div class="options">
-                        <label>
+                        <label title="Saves only your username on this device">
                             <input type="checkbox" id="remember">
-                            Remember me
+                            Remember username
                         </label>
                         <a href="#" id="forgotPasswordLink">Forgot Password?</a>
                     </div>
 
-                    <!-- Login Button -->
                     <button type="submit" class="login-btn" id="loginButton">
-                        Login
+                        <i class="fa-solid fa-right-to-bracket"></i> Login
                     </button>
 
                 </form>
 
-                <!-- Divider -->
                 <div class="divider">
                     <span>OR</span>
                 </div>
 
-                <!-- Google Login -->
                 <button type="button" class="social-btn" id="googleLoginBtn">
                     <i class="fa-brands fa-google"></i>
                     Continue with Google
                 </button>
 
-                <!-- Flip to Registration Link -->
                 <p class="register-text">
                     Don't have an account?
                     <a href="#" id="showRegister">Create Account</a>
@@ -123,36 +118,47 @@
 
             </div>
 
-
-            
-            <!-- BACK CARD: REGISTRATION FORM              -->
+            <!-- BACK CARD: REGISTRATION FORM -->
             <div class="card-face card-back login-box" id="registerCard">
 
-                <!-- Heading -->
-                <h1>Create Account 🚀</h1>
+                <h1>Create Account</h1>
+                <p class="subtitle">Join Hello Buddy &bull; Saved to Database</p>
 
-                <p class="subtitle">
-                    Join Hello Buddy &bull; Fill in your details
-                </p>
+                <div id="registerMessage" class="message-banner" role="alert" aria-live="polite"></div>
 
-                <!-- Feedback Message Banner -->
-                <div id="registerMessage" class="message-banner" role="alert"></div>
+                <form id="registerForm" novalidate>
 
-                <!-- Registration Form -->
-                <form id="registerForm">
+                    <div class="input-group">
+                        <i class="fa-solid fa-id-card"></i>
+                        <input
+                            type="text"
+                            id="new-fullname"
+                            placeholder="Full Name (optional)"
+                            autocomplete="name"
+                        >
+                    </div>
 
-                    <!-- Username / Email -->
                     <div class="input-group">
                         <i class="fa-solid fa-user"></i>
                         <input
                             type="text"
                             id="new-username"
-                            placeholder="Username or Email"
+                            placeholder="Username (min 3 characters)"
                             autocomplete="username"
+                            required
                         >
                     </div>
 
-                    <!-- Password -->
+                    <div class="input-group">
+                        <i class="fa-solid fa-envelope"></i>
+                        <input
+                            type="email"
+                            id="new-email"
+                            placeholder="Email address (optional)"
+                            autocomplete="email"
+                        >
+                    </div>
+
                     <div class="input-group">
                         <i class="fa-solid fa-lock"></i>
                         <input
@@ -160,15 +166,26 @@
                             id="new-password"
                             placeholder="Password (min 6 characters)"
                             autocomplete="new-password"
+                            required
                         >
                         <i
                             class="fa-solid fa-eye password-toggle"
                             id="toggleNewPassword"
+                            role="button"
+                            tabindex="0"
+                            aria-label="Toggle password visibility"
                             title="Show/Hide Password">
                         </i>
                     </div>
 
-                    <!-- Confirm Password -->
+                    <!-- Password Strength Meter -->
+                    <div class="strength-meter" id="registerStrengthWrap" aria-hidden="true">
+                        <div class="strength-bar-track">
+                            <div class="strength-bar-fill" id="registerStrengthBar"></div>
+                        </div>
+                        <span class="strength-label" id="registerStrengthLabel">Enter password</span>
+                    </div>
+
                     <div class="input-group">
                         <i class="fa-solid fa-shield-halved"></i>
                         <input
@@ -176,31 +193,34 @@
                             id="confirm-password"
                             placeholder="Confirm Password"
                             autocomplete="new-password"
+                            required
                         >
                         <i
                             class="fa-solid fa-eye password-toggle"
                             id="toggleConfirmPassword"
+                            role="button"
+                            tabindex="0"
+                            aria-label="Toggle confirm password visibility"
                             title="Show/Hide Password">
                         </i>
                     </div>
 
-                    <!-- Role Selector on Registration -->
+                    <div class="match-hint" id="confirmMatchHint"></div>
+
                     <div class="input-group select-group">
                         <i class="fa-solid fa-id-badge"></i>
-                        <select id="role" required>
-                            <option value="user">Register as Standard Member / User 👤</option>
-                            <option value="admin">Register as Administrator 👑</option>
+                        <select id="role" required aria-label="Account Role">
+                            <option value="user">Register as Standard Member / User</option>
+                            <option value="admin">Register as Administrator</option>
                         </select>
                     </div>
 
-                    <!-- Register Button -->
                     <button type="submit" class="login-btn" id="registerButton" name="register">
-                        Register
+                        <i class="fa-solid fa-user-plus"></i> Register
                     </button>
 
                 </form>
 
-                <!-- Flip Back to Login Link -->
                 <p class="register-text">
                     Already have an account?
                     <a href="#" id="showLogin">Back to Login</a>
@@ -212,7 +232,46 @@
 
     </div>
 
-    <!-- JavaScript -->
+    <!-- Forgot Password Modal -->
+    <div class="modal-backdrop" id="forgotModal" role="dialog" aria-modal="true" aria-labelledby="forgotModalTitle" hidden>
+        <div class="modal-card">
+            <div class="modal-header">
+                <h2 id="forgotModalTitle"><i class="fa-solid fa-key"></i> Reset Password</h2>
+                <button type="button" class="modal-close" id="closeForgotModal" aria-label="Close modal">&times;</button>
+            </div>
+            <p class="modal-desc">
+                Enter your username or email. A password reset request will be logged for administrator verification.
+            </p>
+            <div id="forgotMessage" class="message-banner" role="alert"></div>
+            <form id="forgotForm">
+                <div class="input-group">
+                    <i class="fa-solid fa-user"></i>
+                    <input type="text" id="forgotUsername" placeholder="Username or Email" required>
+                </div>
+                <div class="modal-actions">
+                    <button type="button" class="modal-btn-secondary" id="cancelForgotModal">Cancel</button>
+                    <button type="submit" class="login-btn modal-btn-primary" id="submitForgotBtn">Submit Request</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Info Modal (e.g., Google OAuth notice) -->
+    <div class="modal-backdrop" id="infoModal" role="dialog" aria-modal="true" aria-labelledby="infoModalTitle" hidden>
+        <div class="modal-card">
+            <div class="modal-header">
+                <h2 id="infoModalTitle"><i class="fa-brands fa-google"></i> Google Sign-In</h2>
+                <button type="button" class="modal-close" id="closeInfoModal" aria-label="Close modal">&times;</button>
+            </div>
+            <p class="modal-desc" id="infoModalBody">
+                Google OAuth 2.0 is not configured for this local environment yet. Please sign in with your database username and password, or create a new account.
+            </p>
+            <div class="modal-actions">
+                <button type="button" class="login-btn modal-btn-primary" id="okInfoModal">Got it</button>
+            </div>
+        </div>
+    </div>
+
     <script src="script.js"></script>
 
 </body>
