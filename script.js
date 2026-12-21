@@ -179,6 +179,8 @@ async function checkBackendHealth() {
             apiStatusPill.className = 'api-status-pill status-connected';
             if (data.mode === 'mssql') {
                 apiStatusText.textContent = `SQL Server Connected (${data.database || 'HelloBuddyDB'}) • ${data.registeredUsersCount ?? 0} users`;
+            } else if (data.mode === 'supabase-postgres') {
+                apiStatusText.textContent = `Supabase PostgreSQL Connected • ${data.registeredUsersCount ?? 0} users`;
             } else {
                 apiStatusText.textContent = `Cloud API Active • ${data.registeredUsersCount ?? 0} users`;
             }

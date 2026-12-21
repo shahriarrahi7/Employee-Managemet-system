@@ -1,40 +1,70 @@
-// Unified Vercel Serverless Function: routes ALL /api/* traffic through ONE shared container
-// so health, auth, admin, and EMS endpoints share a single consistent store & session table.
-const handleHealth = require('./_health');
-const handleAuth = require('./_auth');
-const handleAdmin = require('./_admin');
-const handleEms = require('./_ems');
+// Vercel Serverless Proxy -> Supabase PostgreSQL Edge Function (ems-api)
+// Routes all /api/* requests through same-origin Vercel endpoints to persistent Supabase Postgres.
+const SUPABASE_EMS_URL =
+    process.env.SUPABASE_EMS_URL ||
+    'https://hpftefslvpzebawfvlow.supabase.co/functions/v1/ems-api';
 
 module.exports = async (req, res) => {
-    const scope = String(req.query?.__scope || '').toLowerCase();
-
-    if (scope === 'health') return handleHealth(req, res);
-    if (scope === 'auth') return handleAuth(req, res);
-    if (scope === 'admin') return handleAdmin(req, res);
-    if (scope === 'ems') return handleEms(req, res);
-
-    // Fallback: parse raw request URL pathname if invoked directly
-    const rawPath = String(req.url || '').split('?')[0].toLowerCase().replace(/\/+$/, '');
-    if (rawPath === '/api/health') return handleHealth(req, res);
-    if (rawPath.startsWith('/api/auth/')) {
-        const rest = rawPath.slice('/api/auth/'.length).split('/');
-        req.query = { ...req.query, route: rest[0] || '', ...(rest[1] ? { id: rest[1] } : {}) };
-        return handleAuth(req, res);
-    }
-    if (rawPath.startsWith('/api/admin/')) {
-        const rest = rawPath.slice('/api/admin/'.length).split('/');
-        if (rest[0] === 'sessions' && rest[1] === 'cleanup') {
-            req.query = { ...req.query, route: 'cleanup' };
+    if (req.method === 'OPTIONS') {
+        const origin = req.headers.origin;
+        if (origin) {
+            res.setHeader('Access-Control-Allow-Origin', origin);
+            res.setHeader('Access-Control-Allow-Credentials', 'true');
+            res.setHeader('Vary', 'Origin');
         } else {
-            req.query = {
-                ...req.query,
-                route: rest[0] || 'users',
-                ...(rest[1] ? { id: rest[1] } : {}),
-                ...(rest[2] ? { action: rest[2] } : {})
-            };
+            res.setHeader('Access-Control-Allow-Origin', '*');
         }
-        return handleAdmin(req, res);
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+        return res.status(200).end();
     }
 
-    return handleEms(req, res);
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    const targetUrl = new URL(SUPABASE_EMS_URL);
+    targetUrl.search = reqUrl.search;
+
+    const fwdHeaders = {};
+    for (const key of ['authorization', 'content-type', 'cookie', 'user-agent', 'origin', 'accept']) {
+        if (req.headers[key]) fwdHeaders[key] = req.headers[key];
+    }
+    const clientIp = req.headers['x-forwarded-for'] || req.socket?.remoteAddress;
+    if (clientIp) fwdHeaders['x-forwarded-for'] = String(clientIp);
+
+    let bodyToSend;
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+        if (req.body !== undefined && req.body !== null) {
+            bodyToSend = typeof req.body === 'string' || Buffer.isBuffer(req.body)
+                ? req.body
+                : JSON.stringify(req.body);
+        } else {
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            if (chunks.length > 0) bodyToSend = Buffer.concat(chunks);
+        }
+    }
+
+    try {
+        const upstream = await fetch(targetUrl.toString(), {
+            method: req.method,
+            headers: fwdHeaders,
+            body: bodyToSend
+        });
+
+        res.status(upstream.status);
+
+        const skipHeaders = new Set(['transfer-encoding', 'connection', 'keep-alive', 'content-encoding', 'content-length']);
+        upstream.headers.forEach((val, key) => {
+            if (!skipHeaders.has(key.toLowerCase())) {
+                res.setHeader(key, val);
+            }
+        });
+
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        return res.send(buf);
+    } catch (err) {
+        return res.status(502).json({
+            message: 'Unable to reach Supabase backend.',
+            detail: err instanceof Error ? err.message : String(err)
+        });
+    }
 };
