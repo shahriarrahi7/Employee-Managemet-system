@@ -19,6 +19,8 @@ const {
     getUserRolesAndPermissions,
     writeAudit,
     setSecurityHeaders,
+    setAuthCookie,
+    clearAuthCookie,
     getClientIp,
     extractToken,
     authenticate,
@@ -192,6 +194,8 @@ module.exports = async (req, res) => {
             isRevoked: false
         });
 
+        setAuthCookie(res, rawToken, expiresAt);
+
         const rbac = getUserRolesAndPermissions(store, user);
         writeAudit(user.id, user.username, 'LOGIN_SUCCESS', `Authenticated as '${rbac.role}'.`, ip, 'User', user.id);
 
@@ -210,6 +214,7 @@ module.exports = async (req, res) => {
     // POST /api/auth/logout
     if (route === 'logout') {
         if (req.method !== 'POST') return res.status(405).json({ message: 'Method Not Allowed' });
+        clearAuthCookie(res);
         const raw = extractToken(req);
         if (!raw) return res.status(200).json({ message: 'Logged out.' });
 

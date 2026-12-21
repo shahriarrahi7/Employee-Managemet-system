@@ -2,43 +2,45 @@
   "version": 2,
   "cleanUrls": true,
   "rewrites": [
-    { "source": "/api/auth/sessions/:id", "destination": "/api/auth?route=sessions&id=:id" },
-    { "source": "/api/auth/:route", "destination": "/api/auth?route=:route" },
+    { "source": "/api/health", "destination": "/api/index?__scope=health" },
 
-    { "source": "/api/admin/sessions/cleanup", "destination": "/api/admin?route=cleanup" },
-    { "source": "/api/admin/users/:id/reset-password", "destination": "/api/admin?route=users&id=:id&action=reset-password" },
-    { "source": "/api/admin/users/:id/unlock", "destination": "/api/admin?route=users&id=:id&action=unlock" },
-    { "source": "/api/admin/users/:id", "destination": "/api/admin?route=users&id=:id" },
-    { "source": "/api/admin/:route", "destination": "/api/admin?route=:route" },
+    { "source": "/api/auth/sessions/:id", "destination": "/api/index?__scope=auth&route=sessions&id=:id" },
+    { "source": "/api/auth/:route", "destination": "/api/index?__scope=auth&route=:route" },
 
-    { "source": "/api/openapi", "destination": "/api/ems?resource=openapi" },
-    { "source": "/api/dashboard/:sub", "destination": "/api/ems?resource=dashboard&sub=:sub" },
+    { "source": "/api/admin/sessions/cleanup", "destination": "/api/index?__scope=admin&route=cleanup" },
+    { "source": "/api/admin/users/:id/reset-password", "destination": "/api/index?__scope=admin&route=users&id=:id&action=reset-password" },
+    { "source": "/api/admin/users/:id/unlock", "destination": "/api/index?__scope=admin&route=users&id=:id&action=unlock" },
+    { "source": "/api/admin/users/:id", "destination": "/api/index?__scope=admin&route=users&id=:id" },
+    { "source": "/api/admin/:route", "destination": "/api/index?__scope=admin&route=:route" },
 
-    { "source": "/api/employees/:id/status", "destination": "/api/ems?resource=employees&id=:id&action=status" },
-    { "source": "/api/employees/:id", "destination": "/api/ems?resource=employees&id=:id" },
-    { "source": "/api/employees", "destination": "/api/ems?resource=employees" },
+    { "source": "/api/openapi", "destination": "/api/index?__scope=ems&resource=openapi" },
+    { "source": "/api/dashboard/:sub", "destination": "/api/index?__scope=ems&resource=dashboard&sub=:sub" },
 
-    { "source": "/api/departments/designations", "destination": "/api/ems?resource=departments&sub=designations" },
-    { "source": "/api/departments/:id", "destination": "/api/ems?resource=departments&id=:id" },
-    { "source": "/api/departments", "destination": "/api/ems?resource=departments" },
+    { "source": "/api/employees/:id/status", "destination": "/api/index?__scope=ems&resource=employees&id=:id&action=status" },
+    { "source": "/api/employees/:id", "destination": "/api/index?__scope=ems&resource=employees&id=:id" },
+    { "source": "/api/employees", "destination": "/api/index?__scope=ems&resource=employees" },
 
-    { "source": "/api/permissions", "destination": "/api/ems?resource=permissions" },
-    { "source": "/api/roles/:id/permissions", "destination": "/api/ems?resource=roles&id=:id&action=permissions" },
-    { "source": "/api/roles/:id", "destination": "/api/ems?resource=roles&id=:id" },
-    { "source": "/api/roles", "destination": "/api/ems?resource=roles" },
-    { "source": "/api/users/:id/roles", "destination": "/api/ems?resource=users&id=:id&action=roles" },
+    { "source": "/api/departments/designations", "destination": "/api/index?__scope=ems&resource=departments&sub=designations" },
+    { "source": "/api/departments/:id", "destination": "/api/index?__scope=ems&resource=departments&id=:id" },
+    { "source": "/api/departments", "destination": "/api/index?__scope=ems&resource=departments" },
 
-    { "source": "/api/attendance/corrections/:id/review", "destination": "/api/ems?resource=attendance&sub=corrections&id=:id&action=review" },
-    { "source": "/api/attendance/:sub", "destination": "/api/ems?resource=attendance&sub=:sub" },
-    { "source": "/api/attendance", "destination": "/api/ems?resource=attendance" },
+    { "source": "/api/permissions", "destination": "/api/index?__scope=ems&resource=permissions" },
+    { "source": "/api/roles/:id/permissions", "destination": "/api/index?__scope=ems&resource=roles&id=:id&action=permissions" },
+    { "source": "/api/roles/:id", "destination": "/api/index?__scope=ems&resource=roles&id=:id" },
+    { "source": "/api/roles", "destination": "/api/index?__scope=ems&resource=roles" },
+    { "source": "/api/users/:id/roles", "destination": "/api/index?__scope=ems&resource=users&id=:id&action=roles" },
 
-    { "source": "/api/leaves/:id/approve", "destination": "/api/ems?resource=leaves&id=:id&action=approve" },
-    { "source": "/api/leaves/:id/reject", "destination": "/api/ems?resource=leaves&id=:id&action=reject" },
-    { "source": "/api/leaves/:id/cancel", "destination": "/api/ems?resource=leaves&id=:id&action=cancel" },
-    { "source": "/api/leaves/:sub", "destination": "/api/ems?resource=leaves&sub=:sub" },
-    { "source": "/api/leaves", "destination": "/api/ems?resource=leaves" },
+    { "source": "/api/attendance/corrections/:id/review", "destination": "/api/index?__scope=ems&resource=attendance&sub=corrections&id=:id&action=review" },
+    { "source": "/api/attendance/:sub", "destination": "/api/index?__scope=ems&resource=attendance&sub=:sub" },
+    { "source": "/api/attendance", "destination": "/api/index?__scope=ems&resource=attendance" },
 
-    { "source": "/api/reports/:sub", "destination": "/api/ems?resource=reports&sub=:sub" }
+    { "source": "/api/leaves/:id/approve", "destination": "/api/index?__scope=ems&resource=leaves&id=:id&action=approve" },
+    { "source": "/api/leaves/:id/reject", "destination": "/api/index?__scope=ems&resource=leaves&id=:id&action=reject" },
+    { "source": "/api/leaves/:id/cancel", "destination": "/api/index?__scope=ems&resource=leaves&id=:id&action=cancel" },
+    { "source": "/api/leaves/:sub", "destination": "/api/index?__scope=ems&resource=leaves&sub=:sub" },
+    { "source": "/api/leaves", "destination": "/api/index?__scope=ems&resource=leaves" },
+
+    { "source": "/api/reports/:sub", "destination": "/api/index?__scope=ems&resource=reports&sub=:sub" }
   ],
   "headers": [
     {

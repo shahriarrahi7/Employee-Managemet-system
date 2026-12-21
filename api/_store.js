@@ -360,6 +360,7 @@ function getUserRolesAndPermissions(store, user) {
 function buildAuthContext(store, user, session) {
     const rbac = getUserRolesAndPermissions(store, user);
     const emp = store.employees.find(e => e.userId === user.id) || null;
+    const dept = emp ? store.departments.find(d => d.id === emp.departmentId) : null;
     return {
         session,
         user,
@@ -368,7 +369,9 @@ function buildAuthContext(store, user, session) {
         fullName: user.fullName,
         email: user.email,
         employeeId: emp ? emp.id : null,
+        employeeCode: emp ? emp.employeeCode : null,
         employeeDepartmentId: emp ? emp.departmentId : null,
+        employeeDepartmentName: dept ? dept.name : null,
         ...rbac,
         hasPermission: (perm) => rbac.isSuperAdmin || rbac.permissions.includes(perm)
     };
@@ -377,6 +380,7 @@ function buildAuthContext(store, user, session) {
 function generateToken(store, user, sessionId, expiresAtIso) {
     const rbac = getUserRolesAndPermissions(store, user);
     const emp = store.employees.find(e => e.userId === user.id) || null;
+    const dept = emp ? store.departments.find(d => d.id === emp.departmentId) : null;
     const payload = {
         sid: sessionId,
         uid: user.id,
@@ -389,7 +393,9 @@ function generateToken(store, user, sessionId, expiresAtIso) {
         pms: rbac.permissions,
         db: rbac.dashboard,
         eid: emp ? emp.id : null,
+        ec: emp ? emp.employeeCode : null,
         did: emp ? emp.departmentId : null,
+        dn: dept ? dept.name : null,
         tfa: Boolean(user.twoFactorEnabled),
         la: user.loginAlertsEnabled !== false,
         ca: user.createdAt || new Date().toISOString(),
@@ -432,8 +438,8 @@ function writeAudit(userId, username, action, details, ipAddress = 'unknown', en
         ipAddress,
         createdAt: new Date().toISOString()
     });
-    if (store.auditLogs.length > 300) {
-        store.auditLogs.length = 300;
+    if (store.auditLogs.length > 2000) {
+        store.auditLogs.length = 2000;
     }
 }
 
@@ -468,7 +474,21 @@ function extractToken(req) {
         const token = auth.slice(7).trim();
         if (token) return token;
     }
+    const cookieHeader = req.headers.cookie || '';
+    if (cookieHeader) {
+        const match = cookieHeader.split(';').map(s => s.trim()).find(s => s.startsWith('hb_auth_token='));
+        if (match) return decodeURIComponent(match.slice('hb_auth_token='.length));
+    }
     return null;
+}
+
+function setAuthCookie(res, token, expiresAtIso) {
+    const expires = new Date(expiresAtIso).toUTCString();
+    res.setHeader('Set-Cookie', `hb_auth_token=${encodeURIComponent(token)}; Path=/; Expires=${expires}; HttpOnly; SameSite=Strict; Secure`);
+}
+
+function clearAuthCookie(res) {
+    res.setHeader('Set-Cookie', 'hb_auth_token=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict; Secure');
 }
 
 function authenticate(req, touch = false) {
@@ -555,7 +575,9 @@ function authenticate(req, touch = false) {
         fullName: synthUser.fullName,
         email: synthUser.email,
         employeeId: payload.eid || null,
+        employeeCode: payload.ec || null,
         employeeDepartmentId: payload.did || null,
+        employeeDepartmentName: payload.dn || null,
         roleObjs: [],
         roleIds: synthUser.roleIds,
         roles: roleNames,
@@ -645,6 +667,8 @@ module.exports = {
     getUserRolesAndPermissions,
     writeAudit,
     setSecurityHeaders,
+    setAuthCookie,
+    clearAuthCookie,
     getClientIp,
     extractToken,
     authenticate,

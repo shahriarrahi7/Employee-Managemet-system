@@ -37,7 +37,7 @@ module.exports = async (req, res) => {
         if (!auth.hasPermission('ViewAuditLogs')) {
             return res.status(403).json({ message: 'Forbidden. Missing ViewAuditLogs permission.' });
         }
-        const limit = Math.min(200, Math.max(1, Number(req.query?.limit) || 100));
+        const limit = Math.min(2000, Math.max(1, Number(req.query?.limit) || 500));
         return res.status(200).json(store.auditLogs.slice(0, limit));
     }
 
@@ -123,7 +123,9 @@ module.exports = async (req, res) => {
             };
             store.users.unshift(newUser);
 
-            const dept = store.departments.find(d => d.isActive);
+            const prefCode = roleName === SYSTEM_ROLES.SUPER_ADMIN ? 'ADMIN' : 'OPS';
+            const dept = store.departments.find(d => d.isActive && d.code === prefCode)
+                || store.departments.find(d => d.isActive);
             if (dept) {
                 const slug = trimmed.toLowerCase().replace(/[^a-z0-9]/g, '') || 'user';
                 let empEmail = cleanEmail || `${slug}.${newUser.id}@hellobuddy.local`;
@@ -165,6 +167,9 @@ module.exports = async (req, res) => {
             const cleanEmail = email === undefined ? target.email : cleanOptional(email, 150);
             if (cleanEmail && !isValidEmail(cleanEmail)) {
                 return res.status(400).json({ message: 'Please enter a valid email address.' });
+            }
+            if (cleanEmail && store.users.some(u => u.id !== target.id && u.email && u.email.toLowerCase() === cleanEmail.toLowerCase())) {
+                return res.status(409).json({ message: 'Email already used by another user.' });
             }
 
             const newActive = isActive === undefined ? target.isActive : Boolean(isActive);
