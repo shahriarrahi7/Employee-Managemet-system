@@ -99,4 +99,5 @@ The `api/` directory consolidates the complete EMS backend into **4 serverless f
 ### Live Links
 - **Production:** https://hello-buddy-three.vercel.app/
 Main link - https://employee-managemet-system-five.vercel.app/
+12th Update - https://hello-buddy-three.vercel.app/index.html
 - **Repository:** https://github.com/shahriarrahi7/login-page-3
