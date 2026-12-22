@@ -55,9 +55,6 @@ const strengthBar = document.getElementById('registerStrengthBar');
 const strengthLabel = document.getElementById('registerStrengthLabel');
 const confirmMatchHint = document.getElementById('confirmMatchHint');
 
-const apiStatusPill = document.getElementById('apiStatusPill');
-const apiStatusText = document.getElementById('apiStatusText');
-
 const forgotPasswordLink = document.getElementById('forgotPasswordLink');
 const forgotModal = document.getElementById('forgotModal');
 const closeForgotModal = document.getElementById('closeForgotModal');
@@ -152,8 +149,6 @@ async function handleLoginPageInit(fromBfcache = false) {
     } else {
         showRedirectReason();
     }
-
-    checkBackendHealth();
 }
 
 window.addEventListener('DOMContentLoaded', () => handleLoginPageInit(false));
@@ -162,39 +157,6 @@ window.addEventListener('pageshow', (event) => {
         handleLoginPageInit(true);
     }
 });
-
-// ==========================================
-// 3. LIVE DATABASE / API HEALTH CHECK
-// ==========================================
-async function checkBackendHealth() {
-    if (!apiStatusPill || !apiStatusText) return;
-    apiStatusPill.className = 'api-status-pill status-checking';
-    apiStatusText.textContent = 'Checking database...';
-
-    try {
-        const res = await fetch(`${API_BASE_URL}/health`, { cache: 'no-store' });
-        const data = await res.json().catch(() => null);
-
-        if (res.ok && data) {
-            apiStatusPill.className = 'api-status-pill status-connected';
-            if (data.mode === 'mssql') {
-                apiStatusText.textContent = `SQL Server Connected (${data.database || 'HelloBuddyDB'}) • ${data.registeredUsersCount ?? 0} users`;
-            } else if (data.mode === 'supabase-postgres') {
-                apiStatusText.textContent = `Supabase PostgreSQL Connected • ${data.registeredUsersCount ?? 0} users`;
-            } else {
-                apiStatusText.textContent = `Cloud API Active • ${data.registeredUsersCount ?? 0} users`;
-            }
-        } else {
-            apiStatusPill.className = 'api-status-pill status-offline';
-            apiStatusText.textContent = (data && data.message) ? 'Database Disconnected' : 'API Error';
-        }
-    } catch {
-        apiStatusPill.className = 'api-status-pill status-offline';
-        apiStatusText.textContent = isLocalhost
-            ? 'API Offline — run start-backend.bat'
-            : 'API Unreachable';
-    }
-}
 
 // ==========================================
 // 4. 3D FLIP ANIMATION CONTROLS

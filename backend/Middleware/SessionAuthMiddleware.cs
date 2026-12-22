@@ -37,6 +37,8 @@ public class SessionAuthMiddleware
                 var now = DateTime.UtcNow;
 
                 var session = await db.UserSessions
+                    .AsNoTracking()
+                    .AsSplitQuery()
                     .Include(s => s.User)
                         .ThenInclude(u => u.UserRoles)
                             .ThenInclude(ur => ur.Role)

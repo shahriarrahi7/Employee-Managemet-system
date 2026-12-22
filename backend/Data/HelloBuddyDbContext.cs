@@ -58,6 +58,8 @@ public class HelloBuddyDbContext : DbContext
             e.ToTable("Users");
             e.HasIndex(x => x.Username).IsUnique();
             e.HasIndex(x => x.Email).IsUnique().HasFilter("[Email] IS NOT NULL");
+            e.HasIndex(x => x.IsActive);
+            e.HasIndex(x => x.CreatedAt);
             e.Property(x => x.Username).HasMaxLength(100).IsRequired();
             e.Property(x => x.FullName).HasMaxLength(120);
             e.Property(x => x.Email).HasMaxLength(150);
@@ -117,7 +119,8 @@ public class HelloBuddyDbContext : DbContext
         {
             e.ToTable("UserSessions");
             e.HasIndex(x => x.TokenHash).IsUnique();
-            e.HasIndex(x => x.UserId);
+            e.HasIndex(x => new { x.TokenHash, x.IsRevoked, x.ExpiresAt });
+            e.HasIndex(x => new { x.UserId, x.IsRevoked, x.ExpiresAt });
             e.HasIndex(x => x.ExpiresAt);
             e.Property(x => x.TokenHash).HasMaxLength(128).IsRequired();
             e.Property(x => x.IpAddress).HasMaxLength(64);
@@ -129,7 +132,7 @@ public class HelloBuddyDbContext : DbContext
         {
             e.ToTable("AuditLogs");
             e.HasIndex(x => x.CreatedAt);
-            e.HasIndex(x => x.UserId);
+            e.HasIndex(x => new { x.UserId, x.CreatedAt });
             e.HasIndex(x => x.Action);
             e.Property(x => x.Username).HasMaxLength(100);
             e.Property(x => x.Action).HasMaxLength(80).IsRequired();
@@ -144,6 +147,7 @@ public class HelloBuddyDbContext : DbContext
             e.ToTable("Attendance");
             e.HasIndex(x => new { x.EmployeeId, x.WorkDate }).IsUnique();
             e.HasIndex(x => x.WorkDate);
+            e.HasIndex(x => new { x.WorkDate, x.Status });
             e.HasIndex(x => x.Status);
             e.Property(x => x.Status).HasMaxLength(20).IsRequired();
             e.Property(x => x.Notes).HasMaxLength(300);
@@ -154,6 +158,9 @@ public class HelloBuddyDbContext : DbContext
         {
             e.ToTable("AttendanceCorrections");
             e.HasIndex(x => x.Status);
+            e.HasIndex(x => x.EmployeeId);
+            e.HasIndex(x => x.AttendanceId);
+            e.HasIndex(x => x.CreatedAt);
             e.Property(x => x.RequestedStatus).HasMaxLength(20);
             e.Property(x => x.Reason).HasMaxLength(400).IsRequired();
             e.Property(x => x.Status).HasMaxLength(20).IsRequired();
@@ -188,6 +195,7 @@ public class HelloBuddyDbContext : DbContext
             e.ToTable("LeaveRequests");
             e.HasIndex(x => new { x.EmployeeId, x.StartDate, x.EndDate });
             e.HasIndex(x => x.Status);
+            e.HasIndex(x => new { x.Status, x.CreatedAt });
             e.Property(x => x.TotalDays).HasColumnType("decimal(5,1)");
             e.Property(x => x.Reason).HasMaxLength(500).IsRequired();
             e.Property(x => x.Status).HasMaxLength(20).IsRequired();

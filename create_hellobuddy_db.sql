@@ -310,3 +310,20 @@ BEGIN
     CREATE INDEX IX_EmployeeDocs_EmployeeId ON EmployeeDocuments(EmployeeId);
 END
 GO
+
+-- 17. Performance & Query-Optimization Indexes (idempotent)
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_UserSessions_TokenHash_Active' AND object_id = OBJECT_ID(N'UserSessions'))
+    CREATE INDEX IX_UserSessions_TokenHash_Active ON UserSessions(TokenHash, IsRevoked, ExpiresAt);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_UserSessions_UserId_Active' AND object_id = OBJECT_ID(N'UserSessions'))
+    CREATE INDEX IX_UserSessions_UserId_Active ON UserSessions(UserId, IsRevoked, ExpiresAt);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_Attendance_WorkDate_Status' AND object_id = OBJECT_ID(N'Attendance'))
+    CREATE INDEX IX_Attendance_WorkDate_Status ON Attendance(WorkDate, Status);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_Corrections_EmployeeId' AND object_id = OBJECT_ID(N'AttendanceCorrections'))
+    CREATE INDEX IX_Corrections_EmployeeId ON AttendanceCorrections(EmployeeId, CreatedAt DESC);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_LeaveRequests_Status_CreatedAt' AND object_id = OBJECT_ID(N'LeaveRequests'))
+    CREATE INDEX IX_LeaveRequests_Status_CreatedAt ON LeaveRequests(Status, CreatedAt DESC);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_AuditLogs_UserId_CreatedAt' AND object_id = OBJECT_ID(N'AuditLogs'))
+    CREATE INDEX IX_AuditLogs_UserId_CreatedAt ON AuditLogs(UserId, CreatedAt DESC);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_Employees_IsActive_Status' AND object_id = OBJECT_ID(N'Employees'))
+    CREATE INDEX IX_Employees_IsActive_Status ON Employees(IsActive, EmploymentStatus);
+GO

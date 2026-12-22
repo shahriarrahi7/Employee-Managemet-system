@@ -533,8 +533,10 @@ module.exports = async (req, res) => {
             const existing = store.attendance.find(a => a.employeeId === auth.employeeId && a.workDate === todayStr);
             if (existing) return res.status(409).json({ message: 'You have already checked in today.' });
 
+            const OFFICE_START_HOUR = 9;
+            const OFFICE_START_MINUTE = 0;
             const now = new Date();
-            const isLate = (now.getHours() > 9) || (now.getHours() === 9 && now.getMinutes() > 15);
+            const isLate = (now.getHours() > OFFICE_START_HOUR) || (now.getHours() === OFFICE_START_HOUR && now.getMinutes() > OFFICE_START_MINUTE);
             const rec = {
                 id: store.nextAttendanceId++,
                 employeeId: auth.employeeId,
@@ -557,14 +559,18 @@ module.exports = async (req, res) => {
 
         if (sub === 'check-out' && req.method === 'POST') {
             if (!auth.employeeId) return res.status(400).json({ message: 'No employee profile linked to this account.' });
-            const rec = store.attendance.find(a => a.employeeId === auth.employeeId && a.workDate === todayStr);
+            let rec = store.attendance.find(a => a.employeeId === auth.employeeId && a.workDate === todayStr);
+            if (!rec) {
+                rec = store.attendance.find(a => a.employeeId === auth.employeeId && a.checkInTime && !a.checkOutTime);
+            }
             if (!rec) return res.status(400).json({ message: 'You must check in before checking out.' });
             if (rec.checkOutTime) return res.status(409).json({ message: 'You have already checked out today.' });
 
             const now = new Date();
             rec.checkOutTime = now.toISOString();
             rec.workMinutes = Math.max(0, Math.round((now.getTime() - new Date(rec.checkInTime).getTime()) / 60000));
-            if (rec.workMinutes < 240 && rec.status === 'Present') rec.status = 'HalfDay';
+            // Office hours 9:00 AM - 6:00 PM (540 min); < 270 min (4.5h) = HalfDay
+            if (rec.workMinutes < 270 && rec.status === 'Present') rec.status = 'HalfDay';
             writeAudit(auth.userId, auth.username, 'CHECK_OUT', `Checked out (${rec.workMinutes} min).`, ip, 'Attendance', rec.id);
             return res.status(200).json({ message: 'Checked out successfully!', attendance: rec });
         }

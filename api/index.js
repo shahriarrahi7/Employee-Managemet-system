@@ -39,7 +39,11 @@ module.exports = async (req, res) => {
         } else {
             const chunks = [];
             for await (const chunk of req) chunks.push(chunk);
-            if (chunks.length > 0) bodyToSend = Buffer.concat(chunks);
+            if (chunks.length > 0) {
+                bodyToSend = Buffer.concat(chunks);
+            } else if ((fwdHeaders['content-type'] || '').includes('application/json')) {
+                bodyToSend = '{}';
+            }
         }
     }
 

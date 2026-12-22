@@ -41,7 +41,7 @@ public class AttendanceController : ControllerBase
             return Conflict(new { message = "You have already checked in today." });
 
         var startHour = _config.GetValue("Security:WorkStartHour", 9);
-        var startMin = _config.GetValue("Security:WorkStartMinute", 15);
+        var startMin = _config.GetValue("Security:WorkStartMinute", 0);
         var localNow = DateTime.Now;
         var lateThreshold = new DateTime(localNow.Year, localNow.Month, localNow.Day, startHour, startMin, 0);
         var status = localNow > lateThreshold ? "Late" : "Present";
@@ -81,7 +81,11 @@ public class AttendanceController : ControllerBase
 
         var empId = auth.EmployeeId.Value;
         var today = DateOnly.FromDateTime(DateTime.Now);
-        var record = await _db.Attendance.FirstOrDefaultAsync(a => a.EmployeeId == empId && a.WorkDate == today);
+        var record = await _db.Attendance.FirstOrDefaultAsync(a => a.EmployeeId == empId && a.WorkDate == today)
+            ?? await _db.Attendance
+                .Where(a => a.EmployeeId == empId && a.CheckInTime != null && a.CheckOutTime == null)
+                .OrderByDescending(a => a.WorkDate)
+                .FirstOrDefaultAsync();
 
         if (record is null || record.CheckInTime is null)
             return BadRequest(new { message = "You must check in before checking out." });
@@ -93,9 +97,16 @@ public class AttendanceController : ControllerBase
         if (nowUtc < record.CheckInTime.Value)
             return BadRequest(new { message = "Check-out time cannot be earlier than check-in time." });
 
+        var startHour = _config.GetValue("Security:WorkStartHour", 9);
+        var startMin = _config.GetValue("Security:WorkStartMinute", 0);
+        var endHour = _config.GetValue("Security:WorkEndHour", 18);
+        var endMin = _config.GetValue("Security:WorkEndMinute", 0);
+        var shiftMinutes = Math.Max(60, ((endHour * 60 + endMin) - (startHour * 60 + startMin)));
+        var halfDayMinutes = shiftMinutes / 2;
+
         record.CheckOutTime = nowUtc;
         record.WorkMinutes = (int)Math.Max(0, Math.Round((nowUtc - record.CheckInTime.Value).TotalMinutes));
-        if (record.WorkMinutes < 240 && record.Status == "Present")
+        if (record.WorkMinutes < halfDayMinutes && record.Status == "Present")
             record.Status = "HalfDay";
 
         if (!string.IsNullOrWhiteSpace(dto?.Notes))

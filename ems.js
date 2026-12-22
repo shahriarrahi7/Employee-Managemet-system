@@ -33,6 +33,10 @@ const state = {
     roles: [],
     permissions: [],
     leaveTypes: [],
+    deptById: new Map(),
+    desigById: new Map(),
+    roleById: new Map(),
+    leaveTypeById: new Map(),
     empPage: 1,
     empSearch: '',
     empDept: '',
@@ -66,6 +70,16 @@ const localTodayStr = () => {
     const m = String(d.getMonth() + 1).padStart(2, '0');
     const day = String(d.getDate()).padStart(2, '0');
     return `${y}-${m}-${day}`;
+};
+const utcTodayStr = () => new Date().toISOString().slice(0, 10);
+const findTodayAttendance = (items) => {
+    if (!Array.isArray(items) || items.length === 0) return null;
+    const local = localTodayStr();
+    const utc = utcTodayStr();
+    return items.find(a => {
+        const wd = String(a.workDate || '').slice(0, 10);
+        return wd === local || wd === utc;
+    }) || items.find(a => a.checkInTime && !a.checkOutTime) || null;
 };
 
 const humanizeCol = (key) => String(key || '')
@@ -121,29 +135,66 @@ function toast(msg, type = 'info') {
     setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 220); }, 3500);
 }
 
-async function api(path, opts = {}) {
-    const token = getToken();
-    const res = await fetch(`${API_BASE}${path}`, {
-        method: opts.method || 'GET',
-        credentials: 'include',
-        cache: 'no-store',
-        headers: {
-            'Accept': 'application/json',
-            ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
-            ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
-            ...(opts.headers || {})
-        },
-        body: opts.body ? JSON.stringify(opts.body) : undefined
-    });
+const _apiCache = new Map();
+const _inflightGets = new Map();
+const API_CACHE_TTL_MS = 30000;
 
-    if (res.status === 401 && !opts.skipAuthRedirect) {
-        await revokeAndRedirect('expired');
-        throw new Error('Session expired');
+function invalidateApiCache(prefix = '') {
+    if (!prefix) { _apiCache.clear(); return; }
+    for (const k of _apiCache.keys()) {
+        if (k.startsWith(prefix)) _apiCache.delete(k);
+    }
+}
+
+async function api(path, opts = {}) {
+    const method = (opts.method || 'GET').toUpperCase();
+    const useCache = method === 'GET' && !opts.raw && !opts.noCache && path !== '/auth/me';
+
+    if (useCache) {
+        const cached = _apiCache.get(path);
+        if (cached && (Date.now() - cached.ts) < (opts.cacheTtlMs || API_CACHE_TTL_MS)) {
+            return cached.res;
+        }
+        if (_inflightGets.has(path)) return _inflightGets.get(path);
+    } else if (method !== 'GET') {
+        invalidateApiCache();
     }
 
-    if (opts.raw) return res;
-    const data = await res.json().catch(() => null);
-    return { ok: res.ok, status: res.status, data };
+    const exec = (async () => {
+        const token = getToken();
+        const res = await fetch(`${API_BASE}${path}`, {
+            method,
+            credentials: 'include',
+            cache: 'no-store',
+            headers: {
+                'Accept': 'application/json',
+                ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
+                ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+                ...(opts.headers || {})
+            },
+            body: opts.body ? JSON.stringify(opts.body) : undefined
+        });
+
+        if (res.status === 401 && !opts.skipAuthRedirect) {
+            await revokeAndRedirect('expired');
+            throw new Error('Session expired');
+        }
+
+        if (opts.raw) return res;
+        const data = await res.json().catch(() => null);
+        const result = { ok: res.ok, status: res.status, data };
+        if (useCache && res.ok) {
+            _apiCache.set(path, { ts: Date.now(), res: result });
+        }
+        return result;
+    })();
+
+    if (useCache) {
+        _inflightGets.set(path, exec);
+        try { return await exec; }
+        finally { _inflightGets.delete(path); }
+    }
+    return exec;
 }
 
 async function downloadCsv(path, filename) {
@@ -494,19 +545,56 @@ async function renderView(viewId) {
     }
 }
 
+function rebuildRefIndexes() {
+    state.deptById = new Map((state.departments || []).map(d => [d.id, d]));
+    state.desigById = new Map((state.designations || []).map(d => [d.id, d]));
+    state.roleById = new Map((state.roles || []).map(r => [r.id, r]));
+    state.leaveTypeById = new Map((state.leaveTypes || []).map(l => [l.id, l]));
+}
+
 async function preloadRefData() {
+    const REF_TTL = 5 * 60 * 1000;
     const reqs = [
-        api('/departments').then(r => { if (r.ok) state.departments = r.data || []; }),
-        api('/departments/designations').then(r => { if (r.ok) state.designations = r.data || []; }),
-        api('/leaves/types').then(r => { if (r.ok) state.leaveTypes = r.data || []; })
+        api('/departments', { cacheTtlMs: REF_TTL }).then(r => { if (r.ok) state.departments = r.data || []; }),
+        api('/departments/designations', { cacheTtlMs: REF_TTL }).then(r => { if (r.ok) state.designations = r.data || []; }),
+        api('/leaves/types', { cacheTtlMs: REF_TTL }).then(r => { if (r.ok) state.leaveTypes = r.data || []; })
     ];
     if (hasPerm('ManageRoles') || hasPerm('ManageUsers') || hasPerm('CreateEmployee')) {
-        reqs.push(api('/roles').then(r => { if (r.ok) state.roles = r.data || []; }));
+        reqs.push(api('/roles', { cacheTtlMs: REF_TTL }).then(r => { if (r.ok) state.roles = r.data || []; }));
     }
     if (hasPerm('ManageRoles') || hasPerm('ManageUsers')) {
-        reqs.push(api('/permissions').then(r => { if (r.ok) state.permissions = r.data || []; }));
+        reqs.push(api('/permissions', { cacheTtlMs: REF_TTL }).then(r => { if (r.ok) state.permissions = r.data || []; }));
     }
     await Promise.all(reqs);
+    rebuildRefIndexes();
+}
+
+function bindCheckInOut(btnId, endpoint, onSuccess) {
+    const btn = document.getElementById(btnId);
+    if (!btn) return;
+    btn.addEventListener('click', async () => {
+        if (btn.disabled) return;
+        const origHtml = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Processing...`;
+        try {
+            const r = await api(endpoint, { method: 'POST', body: { workDate: localTodayStr() } });
+            toast(
+                r.data?.message || (r.ok ? 'Success!' : 'Action failed. Please try again.'),
+                r.ok ? 'success' : 'error'
+            );
+            if (r.ok) {
+                await onSuccess();
+            } else {
+                btn.disabled = false;
+                btn.innerHTML = origHtml;
+            }
+        } catch {
+            toast('Network error. Please try again.', 'error');
+            btn.disabled = false;
+            btn.innerHTML = origHtml;
+        }
+    });
 }
 
 // ==================== VIEW: DASHBOARD ====================
@@ -538,7 +626,6 @@ async function viewDashboard(el) {
                 <div class="ems-kpi-card"><div class="ems-kpi-icon ic-sky"><i class="fa-solid fa-calendar-check"></i></div><div><span class="ems-kpi-label">Present Today</span><div class="ems-kpi-value">${data.todayAttendance?.present ?? 0}</div><span class="ems-kpi-sub">${data.todayAttendance?.late ?? 0} late • ${data.todayAttendance?.absent ?? 0} absent</span></div></div>
                 <div class="ems-kpi-card"><div class="ems-kpi-icon ic-amber"><i class="fa-solid fa-plane-departure"></i></div><div><span class="ems-kpi-label">Pending Approvals</span><div class="ems-kpi-value">${data.pendingLeaves + data.pendingCorrections}</div><span class="ems-kpi-sub">${data.pendingLeaves} leaves • ${data.pendingCorrections} corrections</span></div></div>
                 <div class="ems-kpi-card"><div class="ems-kpi-icon ic-purple"><i class="fa-solid fa-satellite-dish"></i></div><div><span class="ems-kpi-label">Active Sessions</span><div class="ems-kpi-value">${data.activeSessions}</div><span class="ems-kpi-sub">${data.lockedUsers} locked account(s)</span></div></div>
-                <div class="ems-kpi-card"><div class="ems-kpi-icon ic-emerald"><i class="fa-solid fa-database"></i></div><div><span class="ems-kpi-label">Database</span><div class="ems-kpi-value" style="font-size:18px;">${esc(data.database)}</div><span class="ems-kpi-sub">${data.totalUsers} login accounts</span></div></div>
             </div>
             <div class="ems-grid-2">
                 <div class="ems-card">
@@ -580,6 +667,7 @@ async function viewDashboard(el) {
     }
 
     // Employee Dashboard
+    clearInterval(state.clockTimer);
     const { ok, data } = await api('/dashboard/employee');
     if (!ok || !data) { el.innerHTML = `<div class="ems-card">Failed to load employee dashboard.</div>`; return; }
     const att = data.todayAttendance;
@@ -597,19 +685,20 @@ async function viewDashboard(el) {
     el.innerHTML = `
         <div class="att-hero">
             <div>
-                <div style="font-size:12px;text-transform:uppercase;letter-spacing:0.8px;color:var(--ems-muted);">${esc(emp ? `${emp.employeeCode} • ${emp.departmentName}` : state.user.username)}</div>
+                <div style="font-size:12px;text-transform:uppercase;letter-spacing:0.8px;color:var(--ems-muted);">${esc(emp ? `${emp.employeeCode} • ${emp.departmentName}` : state.user.username)} • Office Time: 9:00 AM – 6:00 PM</div>
                 <div class="att-hero-clock" id="emsLiveClock">--:--:--</div>
                 <div style="font-size:13px;margin-top:4px;">
-                    ${checkedOut ? `Checked out at ${fmtTime(att.checkOutTime)} (${fmtMinutes(att.workMinutes)}) ${statusBadge(att.status)}`
+                    ${!emp ? '<span style="color:#f59e0b;">No employee profile linked to this account. Contact HR/Admin.</span>'
+                      : checkedOut ? `Checked out at ${fmtTime(att.checkOutTime)} (${fmtMinutes(att.workMinutes)}) ${statusBadge(att.status)}`
                       : checkedIn ? `Checked in at ${fmtTime(att.checkInTime)} ${statusBadge(att.status)}`
                       : 'You have not checked in yet today.'}
                 </div>
             </div>
             <div class="ems-filter-row">
-                <button class="ems-btn ems-btn-success" id="heroCheckInBtn" ${checkedIn ? 'disabled' : ''}>
+                <button class="ems-btn ems-btn-success" id="heroCheckInBtn" ${!emp || checkedIn ? 'disabled' : ''}>
                     <i class="fa-solid fa-right-to-bracket"></i> Check In
                 </button>
-                <button class="ems-btn ems-btn-warn" id="heroCheckOutBtn" ${!checkedIn || checkedOut ? 'disabled' : ''}>
+                <button class="ems-btn ems-btn-warn" id="heroCheckOutBtn" ${!emp || !checkedIn || checkedOut ? 'disabled' : ''}>
                     <i class="fa-solid fa-right-from-bracket"></i> Check Out
                 </button>
             </div>
@@ -633,16 +722,8 @@ async function viewDashboard(el) {
     tick();
     state.clockTimer = setInterval(tick, 1000);
 
-    document.getElementById('heroCheckInBtn')?.addEventListener('click', async () => {
-        const r = await api('/attendance/check-in', { method: 'POST', body: {} });
-        toast(r.data?.message || (r.ok ? 'Checked in!' : 'Check-in failed.'), r.ok ? 'success' : 'error');
-        if (r.ok) viewDashboard(el);
-    });
-    document.getElementById('heroCheckOutBtn')?.addEventListener('click', async () => {
-        const r = await api('/attendance/check-out', { method: 'POST', body: {} });
-        toast(r.data?.message || (r.ok ? 'Checked out!' : 'Check-out failed.'), r.ok ? 'success' : 'error');
-        if (r.ok) viewDashboard(el);
-    });
+    bindCheckInOut('heroCheckInBtn', '/attendance/check-in', () => viewDashboard(el));
+    bindCheckInOut('heroCheckOutBtn', '/attendance/check-out', () => viewDashboard(el));
     el.querySelectorAll('[data-goto]').forEach(b => b.addEventListener('click', () => navigateView(b.getAttribute('data-goto'))));
 }
 
@@ -922,10 +1003,11 @@ function openDeptModal(dept, el) {
 
 // ==================== VIEW: MY ATTENDANCE ====================
 async function viewMyAttendance(el) {
+    clearInterval(state.clockTimer);
     const { ok, data } = await api('/attendance/my');
     const items = ok && Array.isArray(data) ? data : [];
     const todayStr = localTodayStr();
-    const todayRec = items.find(a => String(a.workDate).startsWith(todayStr));
+    const todayRec = findTodayAttendance(items);
 
     const rows = items.map(a => `
         <tr>
@@ -942,7 +1024,7 @@ async function viewMyAttendance(el) {
     el.innerHTML = `
         <div class="att-hero">
             <div>
-                <div style="font-size:12px;color:var(--ems-muted);text-transform:uppercase;">Today (${todayStr})</div>
+                <div style="font-size:12px;color:var(--ems-muted);text-transform:uppercase;">Today (${todayStr}) • Office Time: 9:00 AM – 6:00 PM</div>
                 <div class="att-hero-clock" id="emsLiveClock">--:--:--</div>
                 <div style="font-size:13px;">${todayRec ? `In: ${fmtTime(todayRec.checkInTime)} • Out: ${fmtTime(todayRec.checkOutTime)} ${statusBadge(todayRec.status)}` : 'Not checked in yet.'}</div>
             </div>
@@ -965,16 +1047,8 @@ async function viewMyAttendance(el) {
     tick();
     state.clockTimer = setInterval(tick, 1000);
 
-    document.getElementById('myCheckIn')?.addEventListener('click', async () => {
-        const r = await api('/attendance/check-in', { method: 'POST', body: {} });
-        toast(r.data?.message || 'Done.', r.ok ? 'success' : 'error');
-        if (r.ok) viewMyAttendance(el);
-    });
-    document.getElementById('myCheckOut')?.addEventListener('click', async () => {
-        const r = await api('/attendance/check-out', { method: 'POST', body: {} });
-        toast(r.data?.message || 'Done.', r.ok ? 'success' : 'error');
-        if (r.ok) viewMyAttendance(el);
-    });
+    bindCheckInOut('myCheckIn', '/attendance/check-in', () => viewMyAttendance(el));
+    bindCheckInOut('myCheckOut', '/attendance/check-out', () => viewMyAttendance(el));
     el.querySelectorAll('[data-corr-id]').forEach(b => b.addEventListener('click', () => {
         const attId = Number(b.getAttribute('data-corr-id'));
         openModal('Request Attendance Correction', `
@@ -1717,9 +1791,8 @@ async function boot() {
         }
 
         document.body.classList.remove('auth-checking');
-        await preloadRefData();
         renderShell();
-        await renderView('dashboard');
+        await Promise.all([preloadRefData(), renderView('dashboard')]);
 
         ['mousemove', 'keydown', 'click', 'scroll', 'touchstart'].forEach(ev => {
             document.addEventListener(ev, () => {
